@@ -16,19 +16,14 @@ for key, val in [("scan_history", []), ("last_result", None), ("active_tip", Non
     if key not in st.session_state:
         st.session_state[key] = val
 
-# cv2 প্যাকেজের ভেতর থেকে সরাসরি XML ফাইল খুঁজে বের করা (কোনো ডাউনলোড ছাড়াই)
+# রিপোজিটরিতে থাকা haarcascade_frontalface_default.xml লোড করা
 @st.cache_resource
 def load_face_detector():
-    try:
-        cv2_dir = os.path.dirname(cv2.__file__)
-        for root, _, files in os.walk(cv2_dir):
-            if "haarcascade_frontalface_default.xml" in files:
-                xml_path = os.path.join(root, "haarcascade_frontalface_default.xml")
-                clf = cv2.CascadeClassifier(xml_path)
-                if not clf.empty():
-                    return clf
-    except Exception:
-        pass
+    xml_path = "haarcascade_frontalface_default.xml"
+    if os.path.exists(xml_path):
+        clf = cv2.CascadeClassifier(xml_path)
+        if not clf.empty():
+            return clf
     return None
 
 # মাল্টি-ল্যাঙ্গুয়েজ সাপোর্ট
@@ -99,52 +94,23 @@ def encode_jpg_bytes(rgb_crop):
     Image.fromarray(rgb_crop).save(buf, format="JPEG", quality=88)
     return buf.getvalue()
 
-# ত্বকের রঙ (Skin Mask) বের করা - সব স্কিন টোনে কাজ করে
-def get_skin_mask(rgb_frame):
-    R = rgb_frame[:, :, 0].astype(np.float32)
-    G = rgb_frame[:, :, 1].astype(np.float32)
-    B = rgb_frame[:, :, 2].astype(np.float32)
-    Y  = 0.299 * R + 0.587 * G + 0.114 * B
-    Cb = 128 - 0.168736 * R - 0.331264 * G + 0.5 * B
-    Cr = 128 + 0.5 * R - 0.418688 * G - 0.081312 * B
-    return (Y > 50) & (Cb >= 77) & (Cb <= 127) & (Cr >= 133) & (Cr <= 173)
-
-# ডুয়াল-ইঞ্জিন ফেস ডিটেকশন (Haar Cascade + Skin-Blob Tracking)
-def detect_face_zones(rgb_frame, cascade=None, smooth_face=None):
+# শুধুমাত্র প্রকৃত মানুষের মুখ শনাক্ত হলেই কপাল ও দুই গালের ৩টি জোন রিটার্ন করবে
+def detect_face_zones(rgb_frame, cascade, smooth_face=None):
     h, w, _ = rgb_frame.shape
-    raw_face = None
-    skin_mask = get_skin_mask(rgb_frame)
-
-    # ১. প্রথমে Haar Cascade দিয়ে মুখ খোঁজা
-    if cascade is not None:
-        try:
-            gray = np.mean(rgb_frame, axis=2).astype(np.uint8)
-            faces = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(70, 70))
-            if len(faces) > 0:
-                best = max(faces, key=lambda r: r[2] * r[3])
-                (bx, by, bw, bh) = best
-                sub_mask = skin_mask[by:by+bh, bx:bx+bw]
-                if sub_mask.size > 0 and np.mean(sub_mask) > 0.22:
-                    raw_face = best
-        except Exception:
-            pass
-
-    # ২. যদি Haar Cascade না পায় বা লোড না হয়, তবে স্কিন-মাস্ক দিয়ে মুখের অবস্থান বের করা
-    if raw_face is None:
-        # মাঝের অংশে ত্বকের পিক্সেল খোঁজা
-        y_indices, x_indices = np.where(skin_mask)
-        if len(x_indices) > (w * h * 0.04):
-            x_min, x_max = int(np.percentile(x_indices, 12)), int(np.percentile(x_indices, 88))
-            y_min, y_max = int(np.percentile(y_indices, 8)), int(np.percentile(y_indices, 85))
-            bw, bh = x_max - x_min, y_max - y_min
-            if 65 < bw < w * 0.85 and 75 < bh < h * 0.90:
-                raw_face = (x_min, y_min, bw, bh)
-
-    if raw_face is None:
+    if cascade is None:
         return None, [], None, False
 
+    gray = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2GRAY)
+    gray = cv2.equalizeHist(gray)
+    faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=6, minSize=(85, 85))
+
+    if len(faces) == 0:
+        return None, [], None, False
+
+    raw_face = max(faces, key=lambda r: r[2] * r[3])
+
     if smooth_face is not None:
-        alpha = 0.50
+        alpha = 0.55
         fx = int(alpha * raw_face[0] + (1 - alpha) * smooth_face[0])
         fy = int(alpha * raw_face[1] + (1 - alpha) * smooth_face[1])
         fw = int(alpha * raw_face[2] + (1 - alpha) * smooth_face[2])
@@ -152,11 +118,11 @@ def detect_face_zones(rgb_frame, cascade=None, smooth_face=None):
     else:
         fx, fy, fw, fh = int(raw_face[0]), int(raw_face[1]), int(raw_face[2]), int(raw_face[3])
 
-    # কপাল ও দুই গালের ৩টি জোন
+    # কপাল (Forehead) ও দুই গালের (Left & Right Cheeks) নিখুঁত ৩টি জোন
     boxes = [
-        (fx + int(fw * 0.28), fy + int(fh * 0.10), fx + int(fw * 0.72), fy + int(fh * 0.23)),
-        (fx + int(fw * 0.16), fy + int(fh * 0.52), fx + int(fw * 0.35), fy + int(fh * 0.67)),
-        (fx + int(fw * 0.65), fy + int(fh * 0.52), fx + int(fw * 0.84), fy + int(fh * 0.67)),
+        (fx + int(fw * 0.28), fy + int(fh * 0.10), fx + int(fw * 0.72), fy + int(fh * 0.23)),  # কপাল
+        (fx + int(fw * 0.16), fy + int(fh * 0.52), fx + int(fw * 0.35), fy + int(fh * 0.67)),  # বাম গাল
+        (fx + int(fw * 0.65), fy + int(fh * 0.52), fx + int(fw * 0.84), fy + int(fh * 0.67)),  # ডান গাল
     ]
     face_rect = (max(fx - 15, 0), max(fy - 20, 0), min(fx + fw + 15, w), min(fy + fh + 20, h))
     return face_rect, boxes, (fx, fy, fw, fh), True
@@ -447,7 +413,7 @@ class BioSignalProcessor:
                 if detected:
                     draw.text((18, 17), f"FACE LOCKED • SCANNING: {rem}s LEFT", fill=(0, 255, 136), font=font_hud)
                 else:
-                    draw.text((18, 17), f"ALIGN FACE IN BOX • PAUSED ({rem}s)", fill=(255, 77, 109), font=font_hud)
+                    draw.text((18, 17), f"NO FACE DETECTED • PAUSED ({rem}s)", fill=(255, 77, 109), font=font_hud)
 
                 draw.rectangle([10, h - 18, w - 10, h - 8], fill=(30, 40, 60))
                 draw.rectangle([10, h - 18, 10 + int((w - 20) * prog_ratio), h - 8], fill=(0, 212, 255))
@@ -463,6 +429,9 @@ class BioSignalProcessor:
 tab1, tab2, tab3, tab4 = st.tabs(T["tabs"])
 
 with tab1:
+    if not os.path.exists("haarcascade_frontalface_default.xml"):
+        st.error("⚠️ `haarcascade_frontalface_default.xml` ফাইলটি GitHub রিপোজিটরিতে আপলোড করুন!")
+
     with st.expander(T["profile"], expanded=True):
         c1, c2, c3 = st.columns([2, 1, 1])
         user_name = c1.text_input(T["name"], value="Azizul Hakim")
@@ -492,7 +461,7 @@ with tab1:
                     active_sec = ctx.video_processor.active_seconds
 
                 if active_sec < 12.0 or len(rgb_signals) < 60:
-                    st.error(f"❌ পর্যাপ্ত সময় মুখ শনাক্ত হয়নি ({int(active_sec)}s)। দয়া করে ভালো আলোতে ক্যামেরার সামনে মুখ রেখে অন্তত ১৫-৩০ সেকেন্ড স্ক্যান করুন!")
+                    st.error(f"❌ কোনো মুখ শনাক্ত হয়নি বা পর্যাপ্ত সময় মুখ রাখা হয়নি ({int(active_sec)}s)। দয়া করে ভালো আলোতে ক্যামেরার সামনে মুখ রেখে অন্তত ১৫-৩০ সেকেন্ড স্ক্যান করুন!")
                 else:
                     res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
                     if res_obj:
