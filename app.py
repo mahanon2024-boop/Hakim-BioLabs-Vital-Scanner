@@ -148,7 +148,6 @@ def generate_pdf_report(res):
     pdf.cell(72, 5, "Scan Type: Contactless Optical")
     pdf.cell(58, 5, safe_pdf_text(f"Date: {res['date'].split(',')[0]}"), ln=True)
 
-    # ছবিসহ PDF প্রিন্ট
     if res.get("photo_bytes"):
         pdf.image(io.BytesIO(res["photo_bytes"]), x=149, y=43, w=25, h=28, type="JPEG")
         pdf.set_draw_color(15, 32, 65)
@@ -329,6 +328,14 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
       let snapshotB64 = "";
       let streamObj = null;
 
+      // স্মুথিং ও অ্যান্টি-ফ্লিকার ভেরিয়েবল
+      let smoothFace = null;
+      let missedFrames = 0;
+      let nativeDetector = null;
+      if ('FaceDetector' in window) {{
+        try {{ nativeDetector = new FaceDetector({{ fastMode: true, maxDetectedFaces: 1 }}); }} catch(e) {{}}
+      }}
+
       async function startCam() {{
         try {{
           streamObj = await navigator.mediaDevices.getUserMedia({{ video: {{ facingMode: "user", width: 440, height: 330 }}, audio: false }});
@@ -341,6 +348,8 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
           lastTick = performance.now();
           lastSampleTime = -1;
           snapshotB64 = "";
+          smoothFace = null;
+          missedFrames = 0;
           startBtn.style.display = "none";
           resetBtn.style.display = "inline-block";
           requestAnimationFrame(processLoop);
@@ -357,6 +366,7 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         times = [];
         activeSec = 0;
         snapshotB64 = "";
+        smoothFace = null;
         progBar.style.width = "0%";
         statusBar.style.background = "#182238";
         statusBar.style.color = "#ffd166";
@@ -365,21 +375,19 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         resetBtn.style.display = "none";
       }}
 
-      // কঠোর ফেস ভ্যালিডেশন: ত্বকের রঙ + মুখের অনুপাত + চোখের কন্ট্রাস্ট যাচাই (দেয়াল বা বস্তুকে মুখ ধরবে না)
-      function detectHumanFace(imgData, w, h) {{
+      // অপ্টিমাইজড ফেস ডিটেক্টর: দেয়াল বাতিল করবে কিন্তু মুখ একবার ধরলে কাঁপবে না
+      function detectHumanFaceFallback(imgData, w, h) {{
         const d = imgData.data;
         let minX = w, maxX = 0, minY = h, maxY = 0, skinCount = 0;
         let sumX = 0, sumY = 0;
 
-        // ১. কেন্দ্রীয় অঞ্চলে ত্বকের পিক্সেল বিশ্লেষণ
-        for (let y = Math.floor(h * 0.10); y < Math.floor(h * 0.90); y += 3) {{
-          for (let x = Math.floor(w * 0.20); x < Math.floor(w * 0.80); x += 3) {{
+        for (let y = Math.floor(h * 0.08); y < Math.floor(h * 0.92); y += 3) {{
+          for (let x = Math.floor(w * 0.16); x < Math.floor(w * 0.84); x += 3) {{
             const i = (y * w + x) * 4;
             const r = d[i], g = d[i+1], b = d[i+2];
-            // YCbCr স্কিন-টোন শর্ত
             const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
             const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-            if (r > 60 && g > 38 && b > 20 && r > g && r > b && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173) {{
+            if (r > 55 && g > 35 && b > 18 && r > g && r > b && cb >= 75 && cb <= 130 && cr >= 131 && cr <= 176) {{
               if (x < minX) minX = x;
               if (x > maxX) maxX = x;
               if (y < minY) minY = y;
@@ -393,21 +401,20 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
 
         const bw = maxX - minX;
         const bh = maxY - minY;
-        if (skinCount < 320 || bw < 80 || bw > w * 0.65 || bh < 100 || bh > h * 0.82) {{
+        // দেয়াল (খুব বড়) বা ছোট বস্তু বাতিল করা
+        if (skinCount < 250 || bw < 75 || bw > w * 0.72 || bh < 90 || bh > h * 0.88) {{
           return null;
         }}
 
-        // মুখের উচ্চতা ও প্রস্থের অনুপাত যাচাই (মানুষের মুখ সাধারণত লম্বাটে বা ডিম্বাকৃতি হয়)
         const aspect = bh / bw;
-        if (aspect < 1.05 || aspect > 1.85) {{
+        if (aspect < 0.95 || aspect > 2.0) {{
           return null;
         }}
 
-        // ২. চোখের অঞ্চল বনাম কপাল/গালের উজ্জ্বলতার পার্থক্য যাচাই (ফাঁকা দেয়াল বা হাত বাতিল করার জন্য)
         const cx = Math.floor(sumX / skinCount);
         const fy = minY;
         const fh = bh;
-        const fw = Math.floor(bh / 1.32);
+        const fw = Math.min(bw, Math.floor(bh / 1.25));
         const fx = Math.max(10, Math.min(w - fw - 10, cx - Math.floor(fw / 2)));
 
         function regionLuma(rx1, ry1, rx2, ry2) {{
@@ -423,11 +430,11 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         }}
 
         const foreheadLum = regionLuma(fx + fw*0.30, fy + fh*0.10, fx + fw*0.70, fy + fh*0.24);
-        const eyeBandLum  = regionLuma(fx + fw*0.20, fy + fh*0.30, fx + fw*0.80, fy + fh*0.44);
+        const eyeBandLum  = regionLuma(fx + fw*0.20, fy + fh*0.30, fx + fw*0.80, fy + fh*0.45);
         const cheekLum    = regionLuma(fx + fw*0.20, fy + fh*0.50, fx + fw*0.80, fy + fh*0.66);
 
-        // চোখ ও ভ্রু কপাল ও গালের চেয়ে তুলনামূলক গাঢ় (Darker) হতেই হবে
-        if ((foreheadLum - eyeBandLum) < 7.0 || (cheekLum - eyeBandLum) < 6.0) {{
+        // সূক্ষ্ম চোখ-কপাল কন্ট্রাস্ট (3.0 থ্রেশহোল্ড, যাতে কম আলোতেও না কাঁপে কিন্তু সমতল দেয়াল বাতিল হয়)
+        if ((foreheadLum - eyeBandLum) < 3.0 && (cheekLum - eyeBandLum) < 3.0) {{
           return null;
         }}
 
@@ -463,7 +470,7 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         return false;
       }}
 
-      function processLoop(now) {{
+      async function processLoop(now) {{
         if (!running) return;
         const w = cvs.width, h = cvs.height;
         const dt = Math.min((now - lastTick) / 1000.0, 0.25);
@@ -475,28 +482,67 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         ctx.restore();
 
         const frame = ctx.getImageData(0, 0, w, h);
-        const face = detectHumanFace(frame, w, h);
+        let rawFace = null;
 
-        if (face) {{
+        // ১. ব্রাউজারের বিল্ট-ইন Chrome FaceDetector AI ব্যবহারের চেষ্টা
+        if (nativeDetector) {{
+          try {{
+            const detectedFaces = await nativeDetector.detect(cvs);
+            if (detectedFaces && detectedFaces.length > 0) {{
+              const b = detectedFaces[0].boundingBox;
+              rawFace = {{ x: b.x, y: b.y, w: b.width, h: b.height }};
+            }}
+          }} catch (e) {{}}
+        }}
+
+        // ২. ব্যাকআপ হিসেবে আমাদের অপ্টিমাইজড ফেস ডিটেক্টর
+        if (!rawFace) {{
+          rawFace = detectHumanFaceFallback(frame, w, h);
+        }}
+
+        // অ্যান্টি-ফ্লিকার হোল্ড বাফার (মুখ লক থাকলে সামান্য নড়লেও ছেড়ে দেবে না)
+        let activeFace = null;
+        if (rawFace) {{
+          missedFrames = 0;
+          if (smoothFace) {{
+            const a = 0.45;
+            smoothFace = {{
+              x: Math.round(a * rawFace.x + (1 - a) * smoothFace.x),
+              y: Math.round(a * rawFace.y + (1 - a) * smoothFace.y),
+              w: Math.round(a * rawFace.w + (1 - a) * smoothFace.w),
+              h: Math.round(a * rawFace.h + (1 - a) * smoothFace.h)
+            }};
+          }} else {{
+            smoothFace = rawFace;
+          }}
+          activeFace = smoothFace;
+        }} else if (smoothFace && missedFrames < 12) {{
+          missedFrames++;
+          activeFace = smoothFace;
+        }} else {{
+          smoothFace = null;
+          activeFace = null;
+        }}
+
+        if (activeFace) {{
           activeSec += dt;
 
-          // সবুজ বক্স আঁকার আগেই ২.৫ সেকেন্ডে পরিষ্কার ছবি ক্যাপচার করা (PDF রিপোর্টের জন্য)
           if (!snapshotB64 && activeSec >= 2.5) {{
             const snapCvs = document.createElement('canvas');
             snapCvs.width = 180;
             snapCvs.height = 200;
             const sCtx = snapCvs.getContext('2d');
-            const sx = Math.max(0, face.x - 15);
-            const sy = Math.max(0, face.y - 20);
-            const sw = Math.min(w - sx, face.w + 30);
-            const sh = Math.min(h - sy, face.h + 35);
+            const sx = Math.max(0, activeFace.x - 15);
+            const sy = Math.max(0, activeFace.y - 20);
+            const sw = Math.min(w - sx, activeFace.w + 30);
+            const sh = Math.min(h - sy, activeFace.h + 35);
             sCtx.drawImage(cvs, sx, sy, sw, sh, 0, 0, 180, 200);
             snapshotB64 = snapCvs.toDataURL("image/jpeg", 0.78);
           }}
 
-          const z1 = [Math.floor(face.x + face.w*0.28), Math.floor(face.y + face.h*0.10), Math.floor(face.x + face.w*0.72), Math.floor(face.y + face.h*0.23)];
-          const z2 = [Math.floor(face.x + face.w*0.16), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.36), Math.floor(face.y + face.h*0.66)];
-          const z3 = [Math.floor(face.x + face.w*0.64), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.84), Math.floor(face.y + face.h*0.66)];
+          const z1 = [Math.floor(activeFace.x + activeFace.w*0.28), Math.floor(activeFace.y + activeFace.h*0.10), Math.floor(activeFace.x + activeFace.w*0.72), Math.floor(activeFace.y + activeFace.h*0.23)];
+          const z2 = [Math.floor(activeFace.x + activeFace.w*0.16), Math.floor(activeFace.y + activeFace.h*0.50), Math.floor(activeFace.x + activeFace.w*0.36), Math.floor(activeFace.y + activeFace.h*0.66)];
+          const z3 = [Math.floor(activeFace.x + activeFace.w*0.64), Math.floor(activeFace.y + activeFace.h*0.50), Math.floor(activeFace.x + activeFace.w*0.84), Math.floor(activeFace.y + activeFace.h*0.66)];
 
           if (activeSec - lastSampleTime >= 0.065) {{
             lastSampleTime = activeSec;
@@ -509,7 +555,6 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
             }}
           }}
 
-          // কপাল ও দুই গালের ৩টি উজ্জ্বল সবুজ বক্স আঁকা
           ctx.strokeStyle = "#00ff88";
           ctx.lineWidth = 2.5;
           [z1, z2, z3].forEach(z => ctx.strokeRect(z[0], z[1], z[2]-z[0], z[3]-z[1]));
@@ -519,7 +564,6 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
           statusBar.innerText = `✅ FACE LOCKED • Scanning: ${{rem}}s left (${{signals.length}} samples)`;
           progBar.style.width = `${{Math.min((activeSec / DURATION) * 100, 100)}}%`;
         }} else {{
-          // মুখ না থাকলে টাইমার ও স্যাম্পলিং সম্পূর্ণ বন্ধ থাকবে
           ctx.strokeStyle = "#ff4d6d";
           ctx.lineWidth = 3;
           ctx.strokeRect(w*0.28, h*0.16, w*0.44, h*0.68);
