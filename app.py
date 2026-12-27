@@ -16,17 +16,16 @@ for key, val in [("scan_history", []), ("last_result", None), ("active_tip", Non
     if key not in st.session_state:
         st.session_state[key] = val
 
-# ফেস ডিটেকশন XML ফাইল নিশ্চিত করা (যাতে কপাল ও গালের বক্স ১০০% নিখুঁত থাকে)
+# ফেস ডিটেকশন XML ফাইল ১০০% নিশ্চিতভাবে ডাউনলোড ও লোড করা
 CASCADE_FILE = "haarcascade_frontalface_default.xml"
-if not os.path.exists(CASCADE_FILE):
+CASCADE_URL = "https://githubusercontent.com"
+
+if not os.path.exists(CASCADE_FILE) or os.path.getsize(CASCADE_FILE) < 10000:
     try:
         if hasattr(cv2, "data") and os.path.exists(cv2.data.haarcascades + CASCADE_FILE):
             CASCADE_FILE = cv2.data.haarcascades + CASCADE_FILE
         else:
-            urllib.request.urlretrieve(
-                "https://githubusercontent.com",
-                CASCADE_FILE
-            )
+            urllib.request.urlretrieve(CASCADE_URL, CASCADE_FILE)
     except Exception:
         pass
 
@@ -109,27 +108,42 @@ def encode_jpg_bytes(rgb_crop):
     Image.fromarray(rgb_crop).save(buf, format="JPEG", quality=88)
     return buf.getvalue()
 
-def detect_face_zones(rgb_frame, cascade=None, last_face=None):
+# স্মুথ ফেস ট্র্যাকিং ও কপাল-গালের ৩টি নিখুঁত জোন নির্ণয়
+def detect_face_zones(rgb_frame, cascade=None, smooth_face=None):
     h, w, _ = rgb_frame.shape
     detected = False
-    fx, fy, fw, fh = last_face if last_face else (int(w * 0.28), int(h * 0.16), int(w * 0.44), int(h * 0.68))
+    raw_face = None
 
     if cascade is not None:
         try:
             gray = np.mean(rgb_frame, axis=2).astype(np.uint8)
-            faces = cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(80, 80))
+            faces = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(70, 70))
             if len(faces) > 0:
-                # সবচেয়ে বড় মুখটি বেছে নেওয়া
-                (fx, fy, fw, fh) = max(faces, key=lambda r: r[2] * r[3])
+                raw_face = max(faces, key=lambda r: r[2] * r[3])
                 detected = True
         except Exception:
             pass
 
+    if raw_face is not None:
+        if smooth_face is not None:
+            # মাথার নড়াচড়ার সাথে বক্সগুলো যেন কাঁপা ছাড়া স্মুথলি চলে (EMA Smoothing)
+            alpha = 0.45
+            fx = int(alpha * raw_face[0] + (1 - alpha) * smooth_face[0])
+            fy = int(alpha * raw_face[1] + (1 - alpha) * smooth_face[1])
+            fw = int(alpha * raw_face[2] + (1 - alpha) * smooth_face[2])
+            fh = int(alpha * raw_face[3] + (1 - alpha) * smooth_face[3])
+        else:
+            fx, fy, fw, fh = int(raw_face[0]), int(raw_face[1]), int(raw_face[2]), int(raw_face[3])
+    elif smooth_face is not None:
+        fx, fy, fw, fh = smooth_face
+    else:
+        fx, fy, fw, fh = int(w * 0.28), int(h * 0.16), int(w * 0.44), int(h * 0.68)
+
     # কপাল (Forehead) ও দুই গালের (Left & Right Cheeks) নিখুঁত কো-অর্ডিনেট
     boxes = [
-        (fx + int(fw * 0.28), fy + int(fh * 0.10), fx + int(fw * 0.72), fy + int(fh * 0.24)),  # কপাল
-        (fx + int(fw * 0.16), fy + int(fh * 0.52), fx + int(fw * 0.36), fy + int(fh * 0.68)),  # বাম গাল
-        (fx + int(fw * 0.64), fy + int(fh * 0.52), fx + int(fw * 0.84), fy + int(fh * 0.68)),  # ডান গাল
+        (fx + int(fw * 0.28), fy + int(fh * 0.10), fx + int(fw * 0.72), fy + int(fh * 0.23)),  # কপাল
+        (fx + int(fw * 0.16), fy + int(fh * 0.52), fx + int(fw * 0.35), fy + int(fh * 0.67)),  # বাম গাল
+        (fx + int(fw * 0.65), fy + int(fh * 0.52), fx + int(fw * 0.84), fy + int(fh * 0.67)),  # ডান গাল
     ]
     face_rect = (max(fx - 15, 0), max(fy - 20, 0), min(fx + fw + 15, w), min(fy + fh + 20, h))
     return face_rect, boxes, (fx, fy, fw, fh), detected
@@ -360,24 +374,25 @@ class BioSignalProcessor:
         self.start_time, self.captured_photo_bytes = None, None
         self.scan_duration = 30
         self.cascade = load_face_detector()
-        self.last_face = None
+        self.smooth_face = None
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         rgb_frame = frame.to_ndarray(format="rgb24")
         rgb_frame = np.fliplr(rgb_frame).copy()
         clean_rgb = rgb_frame.copy()
+        h, w, _ = rgb_frame.shape
 
         with self.lock:
             if self.start_time is None:
                 self.start_time = time.time()
             elapsed = time.time() - self.start_time
 
-            face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, self.cascade, self.last_face)
+            face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, self.cascade, self.smooth_face)
             if detected:
-                self.last_face = new_face
+                self.smooth_face = new_face
 
             if elapsed < self.scan_duration:
-                if self.captured_photo_bytes is None and elapsed >= 3.0:
+                if self.captured_photo_bytes is None and elapsed >= 3.0 and detected:
                     fx1, fy1, fx2, fy2 = face_rect
                     if fx2 > fx1 and fy2 > fy1:
                         self.captured_photo_bytes = encode_jpg_bytes(clean_rgb[fy1:fy2, fx1:fx2])
@@ -387,13 +402,36 @@ class BioSignalProcessor:
                     self.rgb_signals.append(np.mean(rois, axis=0))
                     self.timestamps.append(elapsed)
 
-            # কপাল ও দুই গালের ৩টি বক্স আঁকা (মুখ শনাক্ত হলে উজ্জ্বল সবুজ, নাহলে হলুদ)
+            # কপাল ও দুই গালের ৩টি বক্স আঁকা (মুখ ধরলে উজ্জ্বল সবুজ, নাহলে হলুদ)
             box_color = [0, 255, 127] if detected else [255, 209, 102]
             for (x1, y1, x2, y2) in boxes:
-                rgb_frame[max(y1,0):min(y1+3,rgb_frame.shape[0]), max(x1,0):min(x2,rgb_frame.shape[1])] = box_color
-                rgb_frame[max(y2-3,0):min(y2,rgb_frame.shape[0]), max(x1,0):min(x2,rgb_frame.shape[1])] = box_color
-                rgb_frame[max(y1,0):min(y2,rgb_frame.shape[0]), max(x1,0):min(x1+3,rgb_frame.shape[1])] = box_color
-                rgb_frame[max(y1,0):min(y2,rgb_frame.shape[0]), max(x2-3,0):min(x2,rgb_frame.shape[1])] = box_color
+                rgb_frame[max(y1,0):min(y1+3,h), max(x1,0):min(x2,w)] = box_color
+                rgb_frame[max(y2-3,0):min(y2,h), max(x1,0):min(x2,w)] = box_color
+                rgb_frame[max(y1,0):min(y2,h), max(x1,0):min(x1+3,w)] = box_color
+                rgb_frame[max(y1,0):min(y2,h), max(x2-3,0):min(x2,w)] = box_color
+
+            # Pillow দিয়ে ভিডিও স্ক্রিনের ওপরে স্পষ্ট টাইমার ও "SCAN COMPLETE" ব্যানার লেখা
+            pil_img = Image.fromarray(rgb_frame)
+            draw = ImageDraw.Draw(pil_img)
+            font_hud = ImageFont.load_default(size=18)
+
+            if elapsed < self.scan_duration:
+                rem = int(self.scan_duration - elapsed) + 1
+                prog_ratio = min(elapsed / self.scan_duration, 1.0)
+                # ওপরের ডার্ক ব্যানার ও টাইমার
+                draw.rectangle([10, 10, w - 10, 44], fill=(10, 20, 40))
+                status_msg = f"SCANNING: {rem}s LEFT  |  FACE LOCKED" if detected else f"SCANNING: {rem}s LEFT  |  ALIGN FACE"
+                draw.text((20, 17), status_msg, fill=(0, 255, 136) if detected else (255, 209, 102), font=font_hud)
+                # নিচের প্রোগ্রেস বার
+                draw.rectangle([10, h - 18, w - 10, h - 8], fill=(30, 40, 60))
+                draw.rectangle([10, h - 18, 10 + int((w - 20) * prog_ratio), h - 8], fill=(0, 212, 255))
+            else:
+                # ৩০ সেকেন্ড শেষ হলে সবুজ ব্যানারে স্পষ্ট সংকেত
+                draw.rectangle([10, 10, w - 10, 52], fill=(6, 150, 100))
+                draw.text((20, 20), "SCAN COMPLETE! Click 'Analyze' Button Below", fill=(255, 255, 255), font=font_hud)
+                draw.rectangle([10, h - 18, w - 10, h - 8], fill=(0, 255, 136))
+
+            rgb_frame = np.array(pil_img)
 
         return av.VideoFrame.from_ndarray(rgb_frame, format="rgb24")
 
@@ -410,7 +448,7 @@ with tab1:
 
     if scan_mode == T["modes"][0]:
         scan_duration = st.selectbox(T["dur"], [20, 30, 45], index=1)
-        st.caption("ℹ️ Face the camera in good light for 30s, then click Analyze below.")
+        st.caption("ℹ️ Keep your face inside the frame until the top green banner says 'SCAN COMPLETE!', then click Analyze below.")
         ctx = webrtc_streamer(
             key="hakim-biolabs-rppg", mode=WebRtcMode.SENDRECV, rtc_configuration=RTC_CONFIGURATION,
             video_processor_factory=BioSignalProcessor,
@@ -443,16 +481,16 @@ with tab1:
                 cap = cv2.VideoCapture(tfile.name)
                 fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
                 cascade = load_face_detector()
-                last_face = None
+                smooth_face = None
                 rgb_signals, timestamps, photo, idx = [], [], None, 0
                 while True:
                     ret, frame = cap.read()
                     if not ret:
                         break
                     rgb_frame = frame[:, :, ::-1].copy()
-                    face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, cascade, last_face)
+                    face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, cascade, smooth_face)
                     if detected:
-                        last_face = new_face
+                        smooth_face = new_face
                     if photo is None and idx > int(fps_vid * 2):
                         fx1, fy1, fx2, fy2 = face_rect
                         if fx2 > fx1 and fy2 > fy1:
@@ -473,7 +511,7 @@ with tab1:
                 else:
                     st.warning("Video too short (record at least 15s).")
 
-    # ফলাফল ও ডাউনলোড সেকশন (স্টেট-লকড, যাতে ডাউনলোড ক্লিক করলে হারিয়ে না যায়)
+    # ফলাফল ও ডাউনলোড সেকশন
     if st.session_state.last_result is not None:
         res = st.session_state.last_result
         st.divider()
