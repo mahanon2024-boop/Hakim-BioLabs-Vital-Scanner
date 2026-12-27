@@ -1,40 +1,80 @@
 import streamlit as st
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
-import av
-import cv2
+import av, cv2, io, time, os, random, threading, tempfile
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 from fpdf import FPDF
 import matplotlib.pyplot as plt
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
-import io, time, os, random, threading, tempfile
 from datetime import datetime
 
 st.set_page_config(page_title="Hakim BioLabs | Bio-Scanner", page_icon="🧬", layout="centered")
 
-if "scan_history" not in st.session_state:
-    st.session_state.scan_history = []
-if "last_result" not in st.session_state:
-    st.session_state.last_result = None
+for key, val in [("scan_history", []), ("last_result", None)]:
+    if key not in st.session_state:
+        st.session_state[key] = val
 
-st.markdown("<h1 style='text-align:center; color:#00d4ff;'>🧬 Hakim BioLabs — Vital Intelligence Suite</h1>", unsafe_allow_html=True)
+# মাল্টি-ল্যাঙ্গুয়েজ সাপোর্ট (English / বাংলা / Русский)
+LANG_DATA = {
+    "English": {
+        "subtitle": "Contactless Vital Scanner • Clinical-Style PDF Reports • AI Stress Coach",
+        "tabs": ["📸 Vital Scanner", "🧘 Breathing Coach", "📊 Scan History", "ℹ️ About Hakim BioLabs"],
+        "profile": "👤 Subject Profile (Printed on PDF & Share Card)",
+        "name": "Full Name:", "age": "Age:", "gender": "Gender:",
+        "mode_label": "Select Scanning Mode:",
+        "modes": ["📱 Live Camera (WebRTC)", "💻 Firewall-Safe Video Scan (100% Working)"],
+        "dur": "Scan Duration (sec):",
+        "analyze_btn": "📊 Analyze Live Scan & Generate PDF",
+        "vid_info": "💻 Record a 15-25s well-lit face video with your phone or laptop camera and upload below:",
+        "vid_btn": "🚀 Analyze Video & Generate Report",
+        "tips_title": "💡 Personalized AI Health Tips (Click to View)",
+        "tip_btns": ["💧 Hydration & Diet", "🏃 Fitness & Exercise", "😴 Sleep & Recovery"],
+    },
+    "বাংলা": {
+        "subtitle": "ক্যামেরা-ভিত্তিক ভাইটাল স্ক্যানার • মেডিকেল PDF রিপোর্ট • AI স্ট্রেস কোচ",
+        "tabs": ["📸 ভাইটাল স্ক্যানার", "🧘 ব্রিদিং কোচ", "📊 স্ক্যান হিস্ট্রি", "ℹ️ Hakim BioLabs পরিচিতি"],
+        "profile": "👤 ইউজার প্রোফাইল (PDF ও শেয়ার কার্ডে প্রিন্ট হবে)",
+        "name": "পূর্ণ নাম:", "age": "বয়স:", "gender": "লিঙ্গ:",
+        "mode_label": "স্ক্যানিং মাধ্যম বেছে নিন:",
+        "modes": ["📱 লাইভ ক্যামেরা (WebRTC)", "💻 ফায়ারওয়াল-সেফ ভিডিও স্ক্যান (১০০% কার্যকর)"],
+        "dur": "স্ক্যান সময় (সেকেন্ড):",
+        "analyze_btn": "📊 লাইভ স্ক্যান বিশ্লেষণ ও PDF তৈরি করুন",
+        "vid_info": "💻 আপনার ফোন বা ল্যাপটপের ক্যামেরা দিয়ে মুখের ওপর আলো রেখে ১৫-২৫ সেকেন্ডের ভিডিও রেকর্ড করে আপলোড করুন:",
+        "vid_btn": "🚀 ভিডিও বিশ্লেষণ করে মেডিকেল রিপোর্ট তৈরি করুন",
+        "tips_title": "💡 স্মার্ট AI স্বাস্থ্য পরামর্শ (যেকোনো বাটনে ক্লিক করুন)",
+        "tip_btns": ["💧 পানি ও ডায়েট পরামর্শ", "🏃 ব্যায়াম ও ফিটনেস", "😴 ঘুম ও রিকভারি গাইড"],
+    },
+    "Русский": {
+        "subtitle": "Бесконтактный био-сканер • PDF-отчеты • ИИ-тренер дыхания",
+        "tabs": ["📸 Био-сканер", "🧘 Дыхание 4-7-8", "📊 История", "ℹ️ О Hakim BioLabs"],
+        "profile": "👤 Профиль пользователя (для PDF-отчета)",
+        "name": "Полное имя:", "age": "Возраст:", "gender": "Пол:",
+        "mode_label": "Выберите режим сканирования:",
+        "modes": ["📱 Живая камера (WebRTC)", "💻 Загрузить видео (100% надежно)"],
+        "dur": "Длительность (сек):",
+        "analyze_btn": "📊 Анализировать и создать PDF",
+        "vid_info": "💻 Запишите видео лица (15-25 сек) при хорошем освещении и загрузите ниже:",
+        "vid_btn": "🚀 Анализировать видео и создать отчет",
+        "tips_title": "💡 Персональные ИИ-советы по здоровью",
+        "tip_btns": ["💧 Вода и питание", "🏃 Фитнес и активность", "😴 Сон и восстановление"],
+    }
+}
+
+top_l, top_r = st.columns([3, 1])
+with top_r:
+    lang = st.selectbox("🌐 Language", ["English", "বাংলা", "Русский"], label_visibility="collapsed")
+T = LANG_DATA[lang]
+
+st.markdown("<h1 style='text-align:center; color:#00d4ff; margin-bottom:0;'>🧬 Hakim BioLabs — Vital Intelligence Suite</h1>", unsafe_allow_html=True)
+st.markdown(f"<p style='text-align:center; color:#a0aab5; margin-bottom:2px;'>{T['subtitle']}</p>", unsafe_allow_html=True)
 st.markdown("<p style='text-align:center; color:#06d6a0; font-weight:bold;'>⚡ Engineered & Developed by Azizul Hakim</p>", unsafe_allow_html=True)
 
 RTC_CONFIGURATION = RTCConfiguration({
     "iceServers": [
         {"urls": ["stun:google.com"]},
         {"urls": ["stun:stun.relay.metered.ca:80"]},
-        {
-            "urls": [
-                "turn:global.relay.metered.ca:80",
-                "turn:global.relay.metered.ca:80?transport=tcp",
-                "turn:global.relay.metered.ca:443",
-                "turns:global.relay.metered.ca:443?transport=tcp",
-            ],
-            "username": "openrelayproject",
-            "credential": "openrelayproject",
-        },
+        {"urls": ["turn:global.relay.metered.ca:80", "turn:global.relay.metered.ca:443"], "username": "openrelayproject", "credential": "openrelayproject"},
     ]
 })
 
@@ -49,38 +89,34 @@ def bandpass_filter(signal, fs, lowcut=0.75, highcut=3.0, order=3):
     return filtfilt(b, a, signal)
 
 def extract_pos_signal(rgb_array):
-    mean_rgb = np.mean(rgb_array, axis=0)
-    norm_rgb = rgb_array / (mean_rgb + 1e-6)
+    norm_rgb = rgb_array / (np.mean(rgb_array, axis=0) + 1e-6)
     S1 = norm_rgb[:, 1] - norm_rgb[:, 2]
     S2 = norm_rgb[:, 1] + norm_rgb[:, 2] - 2 * norm_rgb[:, 0]
-    alpha = np.std(S1) / (np.std(S2) + 1e-6)
-    return S1 + alpha * S2
+    return S1 + (np.std(S1) / (np.std(S2) + 1e-6)) * S2
 
 def analyze_wellness(bpm, rmssd, resp_rate, age):
     if rmssd > 55:
-        stress_en, stress_bn, stress_score = "Low Stress (Optimal)", "রিল্যাক্সড 🟢", 92
-        advice = "Strong parasympathetic recovery. Maintain your current hydration and sleep routine."
+        s_en, s_bn, s_sc = "Low Stress (Optimal)", "রিল্যাক্সড 🟢", 92
+        adv = "Strong autonomic recovery. Keep up your hydration and sleep schedule."
     elif rmssd > 28:
-        stress_en, stress_bn, stress_score = "Moderate Stress (Normal)", "স্বাভাবিক 🟡", 72
-        advice = "Mild physiological load. Try the AI Breathing Coach tab for 1 minute to boost HRV."
+        s_en, s_bn, s_sc = "Moderate Stress (Normal)", "স্বাভাবিক 🟡", 72
+        adv = "Mild physiological load. Try the Breathing Coach tab for 1 minute to boost HRV."
     else:
-        stress_en, stress_bn, stress_score = "High Stress (Elevated)", "চাপে আছেন 🔴", 45
-        advice = "Elevated stress detected. Use our 4-7-8 Breathing Coach immediately and rest your eyes."
-
-    hr_score = 95 if 60 <= bpm <= 85 else (75 if 50 <= bpm <= 100 else 55)
-    resp_score = 95 if 12 <= resp_rate <= 20 else 70
-    energy_score = min(max(int((stress_score * 0.45) + (hr_score * 0.35) + (resp_score * 0.20)), 10), 100)
-    return stress_en, stress_bn, energy_score, 220 - age, advice
+        s_en, s_bn, s_sc = "High Stress (Elevated)", "চাপে আছেন 🔴", 45
+        adv = "Elevated stress detected. Practice 4-7-8 breathing immediately and rest your eyes."
+    hr_sc = 95 if 60 <= bpm <= 85 else (75 if 50 <= bpm <= 100 else 55)
+    resp_sc = 95 if 12 <= resp_rate <= 20 else 70
+    energy = min(max(int((s_sc * 0.45) + (hr_sc * 0.35) + (resp_sc * 0.20)), 10), 100)
+    return s_en, s_bn, energy, 220 - age, adv
 
 def create_pulse_plot(hr_signal, fs):
     fig, ax = plt.subplots(figsize=(7.5, 1.9), dpi=150)
     samples = min(len(hr_signal), int(fs * 10))
-    seg = hr_signal[-samples:]
     t = np.linspace(0, samples / fs, samples)
-    ax.plot(t, seg, color='#d90429', linewidth=1.4)
+    ax.plot(t, hr_signal[-samples:], color='#d90429', linewidth=1.4)
     ax.set_facecolor('#fff5f5')
     ax.grid(True, color='#f8ad9d', linestyle='--', linewidth=0.5)
-    ax.set_title("Hakim BioLabs - Optical rPPG Pulse Trace (Last 10s)", fontsize=9, fontweight='bold', color='#1d3557')
+    ax.set_title("Hakim BioLabs - Pulse Waveform Trace (Last 10s)", fontsize=9, fontweight='bold', color='#1d3557')
     ax.set_xlabel("Time (seconds)", fontsize=8)
     ax.set_yticks([])
     plt.tight_layout()
@@ -110,7 +146,7 @@ def generate_pdf_report(res):
     pdf.cell(0, 9, "HAKIM BIOLABS - BIOMETRICS", ln=True)
     pdf.set_font("Helvetica", "", 9)
     pdf.set_xy(12, 18)
-    pdf.cell(0, 6, "Contactless Optical Photoplethysmography (rPPG) Wellness Assessment", ln=True)
+    pdf.cell(0, 6, "Contactless Vital & Autonomic Wellness Assessment Report", ln=True)
     pdf.set_text_color(0, 212, 255)
     pdf.set_font("Helvetica", "B", 8)
     pdf.set_xy(12, 25)
@@ -118,8 +154,7 @@ def generate_pdf_report(res):
 
     pdf.set_text_color(30, 30, 30)
     pdf.set_fill_color(242, 245, 250)
-    pdf.rect(12, 43, 134, 28, 'F')
-    pdf.rect(12, 43, 134, 28, 'D')
+    pdf.rect(12, 43, 134, 28, 'FD')
     pdf.set_font("Helvetica", "B", 9)
     pdf.set_xy(15, 46)
     pdf.cell(72, 5, safe_pdf_text(f"Subject: {res['name']}"))
@@ -129,7 +164,7 @@ def generate_pdf_report(res):
     pdf.cell(72, 5, safe_pdf_text(f"Age / Gender: {res['age']} Yrs / {res['gender']}"))
     pdf.cell(58, 5, safe_pdf_text(f"Quality: {res['quality']}%"), ln=True)
     pdf.set_xy(15, 60)
-    pdf.cell(72, 5, "Method: Facial rPPG (POS)")
+    pdf.cell(72, 5, "Scan Type: Contactless Optical")
     pdf.cell(58, 5, safe_pdf_text(f"Date: {res['date'].split(',')[0]}"), ln=True)
 
     if res.get("photo_bytes"):
@@ -178,7 +213,7 @@ def generate_pdf_report(res):
     pdf.set_xy(12, 138)
     pdf.set_font("Helvetica", "B", 11)
     pdf.set_text_color(15, 32, 65)
-    pdf.cell(0, 7, "2. OPTICAL PULSE WAVEFORM TRACE", ln=True)
+    pdf.cell(0, 7, "2. PULSE WAVEFORM TRACE", ln=True)
     pdf.image(create_pulse_plot(res['hr_signal'], res['fs']), x=12, y=146, w=186, h=46)
 
     pdf.set_xy(12, 197)
@@ -198,7 +233,7 @@ def generate_pdf_report(res):
     pdf.cell(0, 4, "Hakim BioLabs - Engineered & Developed by Azizul Hakim", ln=True)
     pdf.set_font("Helvetica", "I", 8)
     pdf.set_text_color(100, 100, 100)
-    pdf.multi_cell(186, 4, "DISCLAIMER: Experimental camera-based rPPG for wellness & educational purposes only. NOT a medical device.")
+    pdf.multi_cell(186, 4, "DISCLAIMER: For general wellness, fitness tracking, and educational purposes only. NOT a medical device.")
     return bytes(pdf.output())
 
 def generate_social_card(res):
@@ -249,7 +284,6 @@ def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_
         rmssd = np.sqrt(np.mean(np.diff(valid_rr)**2)) if len(valid_rr) > 2 else 35.0
         s_en, s_bn, energy, m_hr, adv = analyze_wellness(bpm, rmssd, resp_rate, user_age)
         qual = min(int((len(peaks) / (duration * (bpm / 60))) * 100), 99)
-
         return {
             "report_id": f"HB-{datetime.now().strftime('%Y%m%d')}-{random.randint(1000,9999)}",
             "name": user_name or "Guest", "age": user_age, "gender": user_gender,
@@ -274,64 +308,48 @@ class BioSignalProcessor:
         clean_frame = img.copy()
         rgb_frame = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         h, w, _ = img.shape
-
         with self.lock:
             if self.start_time is None:
                 self.start_time = time.time()
             elapsed = time.time() - self.start_time
-
             if elapsed >= self.scan_duration:
-                cv2.putText(img, "SCAN COMPLETE! Click 'Generate Report' below.", (15, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 136), 2)
+                cv2.putText(img, "SCAN COMPLETE! Click Analyze below.", (15, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 136), 2)
                 return av.VideoFrame.from_ndarray(img, format="bgr24")
-
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            faces = self.face_cascade.detectMultiScale(gray, 1.2, 5)
+            faces = self.face_cascade.detectMultiScale(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 1.2, 5)
             if len(faces) > 0:
                 (fx, fy, fw, fh) = faces[0]
                 if self.captured_photo_bytes is None and elapsed >= 3.0:
-                    face_crop = clean_frame[max(fy-20, 0):min(fy+fh+20, h), max(fx-15, 0):min(fx+fw+15, w)]
-                    _, enc = cv2.imencode('.jpg', face_crop)
+                    _, enc = cv2.imencode('.jpg', clean_frame[max(fy-20,0):min(fy+fh+20,h), max(fx-15,0):min(fx+fw+15,w)])
                     self.captured_photo_bytes = enc.tobytes()
-
                 boxes = [
                     (fx + int(fw*0.25), fy + int(fh*0.12), fx + int(fw*0.75), fy + int(fh*0.28)),
                     (fx + int(fw*0.15), fy + int(fh*0.50), fx + int(fw*0.35), fy + int(fh*0.68)),
                     (fx + int(fw*0.65), fy + int(fh*0.50), fx + int(fw*0.85), fy + int(fh*0.68))
                 ]
-                rois = []
-                for (x1, y1, x2, y2) in boxes:
-                    if x2 > x1 and y2 > y1:
-                        rois.append(np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)))
-                        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 127), 2)
+                rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1,y1,x2,y2) in boxes if x2>x1 and y2>y1]
+                for (x1,y1,x2,y2) in boxes:
+                    cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 127), 2)
                 if rois:
                     self.rgb_signals.append(np.mean(rois, axis=0))
                     self.timestamps.append(elapsed)
-
-            rem = max(0, int(self.scan_duration - elapsed))
-            cv2.putText(img, f"Scanning: {rem}s left | Samples: {len(self.rgb_signals)}", (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 212, 255), 2)
+            cv2.putText(img, f"Scanning: {max(0, int(self.scan_duration - elapsed))}s | Samples: {len(self.rgb_signals)}", (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 212, 255), 2)
         return av.VideoFrame.from_ndarray(img, format="bgr24")
 
-tab1, tab2, tab3 = st.tabs(["📸 Vital Scanner", "🧘 AI Breathing Coach", "📊 Scan History"])
+tab1, tab2, tab3, tab4 = st.tabs(T["tabs"])
 
 with tab1:
-    with st.expander("👤 ইউজার প্রোফাইল", expanded=True):
+    with st.expander(T["profile"], expanded=True):
         c1, c2, c3 = st.columns([2, 1, 1])
-        user_name = c1.text_input("পূর্ণ নাম:", value="Azizul Hakim")
-        user_age = c2.number_input("বয়স:", 10, 100, 22)
-        user_gender = c3.selectbox("লিঙ্গ:", ["Male", "Female", "Other"])
+        user_name = c1.text_input(T["name"], value="Azizul Hakim")
+        user_age = c2.number_input(T["age"], 10, 100, 22)
+        user_gender = c3.selectbox(T["gender"], ["Male", "Female", "Other"])
 
-    scan_mode = st.radio(
-        "স্ক্যানিং মাধ্যম বেছে নিন:",
-        ["📱 Mobile / Direct Live Camera (WebRTC)", "💻 Laptop / Firewall-Safe Video Scan (100% Working)"],
-        horizontal=True
-    )
+    scan_mode = st.radio(T["mode_label"], T["modes"], horizontal=True)
 
-    if scan_mode == "📱 Mobile / Direct Live Camera (WebRTC)":
-        scan_duration = st.selectbox("স্ক্যান সময় (সেকেন্ড):", [20, 30, 45], index=1)
+    if scan_mode == T["modes"][0]:
+        scan_duration = st.selectbox(T["dur"], [20, 30, 45], index=1)
         ctx = webrtc_streamer(
-            key="hakim-biolabs-rppg",
-            mode=WebRtcMode.SENDRECV,
-            rtc_configuration=RTC_CONFIGURATION,
+            key="hakim-biolabs-rppg", mode=WebRtcMode.SENDRECV, rtc_configuration=RTC_CONFIGURATION,
             video_processor_factory=BioSignalProcessor,
             media_stream_constraints={"video": {"width": {"ideal": 480}, "height": {"ideal": 360}}, "audio": False},
             async_processing=True,
@@ -339,77 +357,65 @@ with tab1:
         if ctx.video_processor:
             ctx.video_processor.scan_duration = scan_duration
 
-        if st.button("📊 লাইভ স্ক্যান বিশ্লেষণ ও PDF তৈরি করুন", use_container_width=True):
+        if st.button(T["analyze_btn"], use_container_width=True):
             if ctx.video_processor:
                 with ctx.video_processor.lock:
-                    rgb_signals = list(ctx.video_processor.rgb_signals)
-                    timestamps = list(ctx.video_processor.timestamps)
-                    photo = ctx.video_processor.captured_photo_bytes
-
+                    rgb_signals, timestamps, photo = list(ctx.video_processor.rgb_signals), list(ctx.video_processor.timestamps), ctx.video_processor.captured_photo_bytes
                 if len(rgb_signals) > 50:
                     res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
                     if res_obj:
                         st.session_state.last_result = res_obj
                         st.session_state.scan_history.append(res_obj)
                     else:
-                        st.warning("সঠিক পালস পাওয়া যায়নি। ভালো আলোতে স্থির হয়ে আবার চেষ্টা করুন।")
+                        st.warning("Weak pulse signal. Please try again in bright, even lighting.")
                 else:
-                    st.warning(f"পর্যাপ্ত ডেটা পাওয়া যায়নি ({len(rgb_signals)} samples)। অন্তত ২০ সেকেন্ড স্ক্যান করুন।")
-
+                    st.warning(f"Not enough samples ({len(rgb_signals)}). Scan for at least 20 seconds.")
     else:
-        st.info("💻 **ল্যাপটপ বা ফায়ারওয়াল নেটওয়ার্কের জন্য:** আপনার ল্যাপটপের **Camera অ্যাপ** (Windows Search -> Camera) বা ফোনের ক্যামেরা দিয়ে মুখের ওপর আলো রেখে **১৫-২৫ সেকেন্ডের একটি ভিডিও** রেকর্ড করে নিচে ড্র্যাগ-অ্যান্ড-ড্রপ করুন:")
-        uploaded_vid = st.file_uploader("ফেস ভিডিও আপলোড করুন (.mp4, .mov, .avi)", type=["mp4", "mov", "avi", "mkv"])
-        if uploaded_vid is not None:
-            if st.button("🚀 ভিডিও বিশ্লেষণ করে মেডিকেল রিপোর্ট তৈরি করুন", use_container_width=True):
-                with st.spinner("🧬 ভিডিও ফ্রেম থেকে বায়ো-সিগন্যাল বিশ্লেষণ চলছে..."):
-                    tfile = tempfile.NamedTemporaryFile(delete=False)
-                    tfile.write(uploaded_vid.read())
-                    cap = cv2.VideoCapture(tfile.name)
-                    fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                    face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-
-                    rgb_signals, timestamps = [], []
-                    photo = None
-                    idx = 0
-                    while True:
-                        ret, frame = cap.read()
-                        if not ret:
-                            break
-                        h, w, _ = frame.shape
-                        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                        faces = face_cascade.detectMultiScale(gray, 1.2, 5)
-                        if len(faces) > 0:
-                            (fx, fy, fw, fh) = faces[0]
-                            if photo is None and idx > int(fps_vid * 2):
-                                crop = frame[max(fy-20,0):min(fy+fh+20,h), max(fx-15,0):min(fx+fw+15,w)]
-                                _, enc = cv2.imencode('.jpg', crop)
-                                photo = enc.tobytes()
-                            boxes = [
-                                (fx + int(fw*0.25), fy + int(fh*0.12), fx + int(fw*0.75), fy + int(fh*0.28)),
-                                (fx + int(fw*0.15), fy + int(fh*0.50), fx + int(fw*0.35), fy + int(fh*0.68)),
-                                (fx + int(fw*0.65), fy + int(fh*0.50), fx + int(fw*0.85), fy + int(fh*0.68))
-                            ]
-                            rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1,y1,x2,y2) in boxes if x2>x1 and y2>y1]
-                            if rois:
-                                rgb_signals.append(np.mean(rois, axis=0))
-                                timestamps.append(idx / fps_vid)
-                        idx += 1
-                    cap.release()
-
-                    if len(rgb_signals) > 50:
-                        res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
-                        if res_obj:
-                            st.session_state.last_result = res_obj
-                            st.session_state.scan_history.append(res_obj)
-                        else:
-                            st.warning("ভিডিওতে স্পষ্ট পালস সিগন্যাল পাওয়া যায়নি। মুখের ওপর ভালো আলো রেখে স্থির ভিডিও দিন।")
+        st.info(T["vid_info"])
+        uploaded_vid = st.file_uploader("Upload Video (.mp4, .mov, .avi)", type=["mp4", "mov", "avi", "mkv"])
+        if uploaded_vid and st.button(T["vid_btn"], use_container_width=True):
+            with st.spinner("🧬 Analyzing optical bio-signals..."):
+                tfile = tempfile.NamedTemporaryFile(delete=False)
+                tfile.write(uploaded_vid.read())
+                cap = cv2.VideoCapture(tfile.name)
+                fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
+                face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+                rgb_signals, timestamps, photo, idx = [], [], None, 0
+                while True:
+                    ret, frame = cap.read()
+                    if not ret: break
+                    h, w, _ = frame.shape
+                    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    faces = face_cascade.detectMultiScale(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 1.2, 5)
+                    if len(faces) > 0:
+                        (fx, fy, fw, fh) = faces[0]
+                        if photo is None and idx > int(fps_vid * 2):
+                            _, enc = cv2.imencode('.jpg', frame[max(fy-20,0):min(fy+fh+20,h), max(fx-15,0):min(fx+fw+15,w)])
+                            photo = enc.tobytes()
+                        boxes = [
+                            (fx + int(fw*0.25), fy + int(fh*0.12), fx + int(fw*0.75), fy + int(fh*0.28)),
+                            (fx + int(fw*0.15), fy + int(fh*0.50), fx + int(fw*0.35), fy + int(fh*0.68)),
+                            (fx + int(fw*0.65), fy + int(fh*0.50), fx + int(fw*0.85), fy + int(fh*0.68))
+                        ]
+                        rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1,y1,x2,y2) in boxes if x2>x1 and y2>y1]
+                        if rois:
+                            rgb_signals.append(np.mean(rois, axis=0))
+                            timestamps.append(idx / fps_vid)
+                    idx += 1
+                cap.release()
+                if len(rgb_signals) > 50:
+                    res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
+                    if res_obj:
+                        st.session_state.last_result = res_obj
+                        st.session_state.scan_history.append(res_obj)
                     else:
-                        st.warning("ভিডিওতে মুখ শনাক্ত করা যায়নি বা ভিডিওটি অনেক ছোট (অন্তত ১৫ সেকেন্ডের ভিডিও দিন)।")
+                        st.warning("Clear pulse wave not found. Ensure good lighting on your face.")
+                else:
+                    st.warning("Face not detected clearly or video too short (record at least 15s).")
 
     if st.session_state.last_result:
         res = st.session_state.last_result
-        st.success(f"✅ স্ক্যান সম্পন্ন! ({res['fs']:.1f} FPS | Quality: {res['quality']}%)")
+        st.success(f"✅ Scan Complete! ({res['fs']:.1f} FPS | Quality: {res['quality']}%)")
         tc1, tc2 = st.columns([1, 4])
         if res.get("photo_bytes"):
             tc1.image(res["photo_bytes"], caption="Subject ID", use_container_width=True)
@@ -423,31 +429,58 @@ with tab1:
 
         st.line_chart(res['hr_signal'])
         dc1, dc2 = st.columns(2)
-        dc1.download_button("📄 মেডিকেল PDF রিপোর্ট", generate_pdf_report(res), f"HakimBioLabs_{res['report_id']}.pdf", "application/pdf", use_container_width=True)
-        dc2.download_button("🖼️ Social Share কার্ড (.png)", generate_social_card(res), f"HakimBioLabs_{res['report_id']}.png", "image/png", use_container_width=True)
+        dc1.download_button("📄 Download Medical PDF Report", generate_pdf_report(res), f"HakimBioLabs_{res['report_id']}.pdf", "application/pdf", use_container_width=True)
+        dc2.download_button("🖼️ Download Social Card (.png)", generate_social_card(res), f"HakimBioLabs_{res['report_id']}.png", "image/png", use_container_width=True)
+
+        # স্মার্ট AI Health Tips বাটনসমূহ
+        st.subheader(T["tips_title"])
+        b1, b2, b3 = st.columns(3)
+        if b1.button(T["tip_btns"][0], use_container_width=True):
+            st.success(f"💧 **Hydration & Nutrition (For {res['bpm']} BPM):** Drink 250-300ml water now. Include potassium & magnesium-rich foods (banana, nuts, leafy greens) to support steady heart rhythm.")
+        if b2.button(T["tip_btns"][1], use_container_width=True):
+            zone = "Light brisk walk or stretching" if res['energy'] < 65 else "Moderate cardio or strength training (Target HR: 110-145 BPM)"
+            st.info(f"🏃 **Activity Recommendation (Energy {res['energy']}/100):** {zone}.")
+        if b3.button(T["tip_btns"][2], use_container_width=True):
+            st.warning(f"😴 **Recovery Guide (HRV {int(res['rmssd'])} ms):** Avoid caffeine 6 hours before bed and keep room temperature cool for deeper autonomic recovery.")
 
 with tab2:
-    st.subheader("🧘 4-7-8 Guided Relaxation")
-    if st.button("▶️ ১ মিনিটের ব্রিদিং সেশন শুরু করুন"):
+    st.subheader("🧘 4-7-8 Guided Relaxation & HRV Booster")
+    if st.button("▶️ Start 1-Minute Breathing Session"):
         box, bar = st.empty(), st.progress(0)
         for c in range(1, 4):
             for s in range(1, 5):
-                box.markdown(f"<h3 style='text-align:center; color:#00d4ff;'>Cycle {c}/3: 🌬️ শ্বাস নিন ({s}/4s)</h3>", unsafe_allow_html=True)
+                box.markdown(f"<h3 style='text-align:center; color:#00d4ff;'>Cycle {c}/3: 🌬️ Inhale ({s}/4s)</h3>", unsafe_allow_html=True)
                 bar.progress(int((s/4)*100)); time.sleep(1)
             for s in range(1, 8):
-                box.markdown(f"<h3 style='text-align:center; color:#ffd166;'>Cycle {c}/3: ⏸️ ধরে রাখুন ({s}/7s)</h3>", unsafe_allow_html=True)
+                box.markdown(f"<h3 style='text-align:center; color:#ffd166;'>Cycle {c}/3: ⏸️ Hold ({s}/7s)</h3>", unsafe_allow_html=True)
                 bar.progress(int((s/7)*100)); time.sleep(1)
             for s in range(1, 9):
-                box.markdown(f"<h3 style='text-align:center; color:#06d6a0;'>Cycle {c}/3: 😮‍💨 ধীরে ছাড়ুন ({s}/8s)</h3>", unsafe_allow_html=True)
+                box.markdown(f"<h3 style='text-align:center; color:#06d6a0;'>Cycle {c}/3: 😮‍💨 Exhale ({s}/8s)</h3>", unsafe_allow_html=True)
                 bar.progress(int((s/8)*100)); time.sleep(1)
-        box.success("🎉 সেশন সম্পন্ন! এবার আবার স্ক্যান করে পার্থক্য দেখুন।")
+        box.success("🎉 Session complete! Scan again to see your updated HRV & Stress score.")
 
 with tab3:
-    st.subheader("📊 সেশন স্ক্যান হিস্ট্রি")
+    st.subheader("📊 Session Scan History (Before vs After)")
     if not st.session_state.scan_history:
-        st.info("এখনো কোনো স্ক্যান করা হয়নি।")
+        st.info("No scans recorded in this session yet.")
     else:
         st.table([{"Time": x["time_short"], "BPM": x["bpm"], "Resp": x["resp"], "HRV": int(x["rmssd"]), "Energy": x["energy"]} for x in st.session_state.scan_history])
 
+with tab4:
+    st.subheader("🧬 About Hakim BioLabs")
+    st.write("""
+    **Hakim BioLabs** is an innovative digital wellness and contactless health-monitoring platform designed to make daily vital tracking simple, fast, and accessible anywhere using just a camera.
+    """)
+    st.markdown("""
+    ### ✨ What You Can Do Here
+    * **Instant Vital Check:** Measure your resting heart rate, breathing rhythm, and daily energy score in 30 seconds without extra hardware.
+    * **Clinical-Style Reports:** Download clean, structured wellness reports with your scan snapshot and pulse trace.
+    * **Guided Relaxation:** Use the built-in 4-7-8 breathing coach to unwind and track your recovery.
+    
+    ### 👨‍💻 Creator & Founder
+    * **Engineered & Developed by:** **Azizul Hakim**
+    * **Mission:** Building smart, accessible health-tech tools for everyday wellness.
+    """)
+
 st.divider()
-st.caption("© 2026 Hakim BioLabs • Engineered & Developed by Azizul Hakim")
+st.caption("© 2026 Hakim BioLabs • Engineered & Developed by Azizul Hakim | ⚠️ Disclaimer: For wellness & educational use only, not a medical device.")
