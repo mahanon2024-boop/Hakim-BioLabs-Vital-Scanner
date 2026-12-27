@@ -8,7 +8,7 @@ from fpdf import FPDF
 import matplotlib.pyplot as plt
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
-import io, time, os, random, threading
+import io, time, os, random, threading, tempfile
 from datetime import datetime
 
 st.set_page_config(page_title="Hakim BioLabs | Bio-Scanner", page_icon="🧬", layout="centered")
@@ -21,13 +21,21 @@ if "last_result" not in st.session_state:
 st.markdown("<h1 style='text-align:center; color:#00d4ff;'>🧬 Hakim BioLabs — Vital Intelligence Suite</h1>", unsafe_allow_html=True)
 st.markdown("<p style='text-align:center; color:#06d6a0; font-weight:bold;'>⚡ Engineered & Developed by Azizul Hakim</p>", unsafe_allow_html=True)
 
-MODEL_PATH = "face_landmarker.task"
-
+# TURN + STUN সার্ভার (ফায়ারওয়াল বাইপাস করার জন্য)
 RTC_CONFIGURATION = RTCConfiguration({
     "iceServers": [
         {"urls": ["stun:google.com"]},
-        {"urls": ["stun:google.com"]},
-        {"urls": ["stun:twilio.com"]},
+        {"urls": ["stun:stun.relay.metered.ca:80"]},
+        {
+            "urls": [
+                "turn:global.relay.metered.ca:80",
+                "turn:global.relay.metered.ca:80?transport=tcp",
+                "turn:global.relay.metered.ca:443",
+                "turns:global.relay.metered.ca:443?transport=tcp",
+            ],
+            "username": "openrelayproject",
+            "credential": "openrelayproject",
+        },
     ]
 })
 
@@ -223,6 +231,38 @@ def generate_social_card(res):
     buf.seek(0)
     return buf.getvalue()
 
+# সিগন্যাল প্রসেসিং কমন ফাংশন
+def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender):
+    duration = timestamps[-1] - timestamps[0]
+    fs = len(rgb_signals) / duration
+    arr = np.array(rgb_signals)
+    ut = np.linspace(timestamps[0], timestamps[-1], len(rgb_signals))
+    u_rgb = np.column_stack([np.interp(ut, timestamps, arr[:, i]) for i in range(3)])
+
+    hr_sig = bandpass_filter(extract_pos_signal(u_rgb), fs, 0.75, 3.0)
+    peaks, _ = find_peaks(hr_sig, distance=int(fs * 0.45))
+    resp_peaks, _ = find_peaks(bandpass_filter(u_rgb[:, 1], fs, 0.15, 0.5), distance=int(fs * 2.0))
+    resp_rate = max(int((len(resp_peaks) / duration) * 60), 8)
+
+    if len(peaks) > 3:
+        rr = np.diff(ut[peaks]) * 1000
+        valid_rr = rr[(rr > 350) & (rr < 1500)]
+        bpm = int(60000 / np.mean(valid_rr if len(valid_rr) > 2 else rr))
+        rmssd = np.sqrt(np.mean(np.diff(valid_rr)**2)) if len(valid_rr) > 2 else 35.0
+        s_en, s_bn, energy, m_hr, adv = analyze_wellness(bpm, rmssd, resp_rate, user_age)
+        qual = min(int((len(peaks) / (duration * (bpm / 60))) * 100), 99)
+
+        return {
+            "report_id": f"HB-{datetime.now().strftime('%Y%m%d')}-{random.randint(1000,9999)}",
+            "name": user_name or "Guest", "age": user_age, "gender": user_gender,
+            "date": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+            "time_short": datetime.now().strftime("%I:%M:%S %p"),
+            "bpm": bpm, "resp": resp_rate, "rmssd": rmssd, "stress_en": s_en,
+            "stress_bn": s_bn, "energy": energy, "max_hr": m_hr, "quality": qual,
+            "advice": adv, "hr_signal": hr_sig, "fs": fs, "photo_bytes": photo
+        }
+    return None
+
 class BioSignalProcessor:
     def __init__(self):
         self.lock = threading.Lock()
@@ -282,62 +322,88 @@ with tab1:
         user_age = c2.number_input("বয়স:", 10, 100, 22)
         user_gender = c3.selectbox("লিঙ্গ:", ["Male", "Female", "Other"])
 
-    scan_duration = st.selectbox("স্ক্যান সময় (সেকেন্ড):", [20, 30, 45], index=1)
-    st.info("👇 **START** বাটনে ক্লিক করে ক্যামেরা অন করুন (VPN বন্ধ রাখুন)। স্ক্যান শেষ হলে নিচের বাটনে ক্লিক করুন।")
+    scan_mode = st.radio("স্ক্যানিং মাধ্যম বেছে নিন:", ["🌐 Live WebRTC Camera (Direct)", "📹 Instant Video Scan (100% Network-Proof)"], horizontal=True)
 
-    ctx = webrtc_streamer(
-        key="hakim-biolabs-rppg",
-        mode=WebRtcMode.SENDRECV,
-        rtc_configuration=RTC_CONFIGURATION,
-        video_processor_factory=BioSignalProcessor,
-        media_stream_constraints={"video": {"width": {"ideal": 480}, "height": {"ideal": 360}}, "audio": False},
-        async_processing=True,
-    )
-    if ctx.video_processor:
-        ctx.video_processor.scan_duration = scan_duration
-
-    if st.button("📊 রেজাল্ট ও PDF রিপোর্ট তৈরি করুন", use_container_width=True):
+    if scan_mode == "🌐 Live WebRTC Camera (Direct)":
+        scan_duration = st.selectbox("স্ক্যান সময় (সেকেন্ড):", [20, 30, 45], index=1)
+        ctx = webrtc_streamer(
+            key="hakim-biolabs-rppg",
+            mode=WebRtcMode.SENDRECV,
+            rtc_configuration=RTC_CONFIGURATION,
+            video_processor_factory=BioSignalProcessor,
+            media_stream_constraints={"video": {"width": {"ideal": 480}, "height": {"ideal": 360}}, "audio": False},
+            async_processing=True,
+        )
         if ctx.video_processor:
-            with ctx.video_processor.lock:
-                rgb_signals = list(ctx.video_processor.rgb_signals)
-                timestamps = list(ctx.video_processor.timestamps)
-                photo = ctx.video_processor.captured_photo_bytes
+            ctx.video_processor.scan_duration = scan_duration
 
-            if len(rgb_signals) > 50:
-                duration = timestamps[-1] - timestamps[0]
-                fs = len(rgb_signals) / duration
-                arr = np.array(rgb_signals)
-                ut = np.linspace(timestamps[0], timestamps[-1], len(rgb_signals))
-                u_rgb = np.column_stack([np.interp(ut, timestamps, arr[:, i]) for i in range(3)])
+        if st.button("📊 লাইভ স্ক্যান বিশ্লেষণ ও PDF তৈরি করুন", use_container_width=True):
+            if ctx.video_processor:
+                with ctx.video_processor.lock:
+                    rgb_signals = list(ctx.video_processor.rgb_signals)
+                    timestamps = list(ctx.video_processor.timestamps)
+                    photo = ctx.video_processor.captured_photo_bytes
 
-                hr_sig = bandpass_filter(extract_pos_signal(u_rgb), fs, 0.75, 3.0)
-                peaks, _ = find_peaks(hr_sig, distance=int(fs * 0.45))
-                resp_peaks, _ = find_peaks(bandpass_filter(u_rgb[:, 1], fs, 0.15, 0.5), distance=int(fs * 2.0))
-                resp_rate = max(int((len(resp_peaks) / duration) * 60), 8)
-
-                if len(peaks) > 3:
-                    rr = np.diff(ut[peaks]) * 1000
-                    valid_rr = rr[(rr > 350) & (rr < 1500)]
-                    bpm = int(60000 / np.mean(valid_rr if len(valid_rr) > 2 else rr))
-                    rmssd = np.sqrt(np.mean(np.diff(valid_rr)**2)) if len(valid_rr) > 2 else 35.0
-                    s_en, s_bn, energy, m_hr, adv = analyze_wellness(bpm, rmssd, resp_rate, user_age)
-                    qual = min(int((len(peaks) / (duration * (bpm / 60))) * 100), 99)
-
-                    res_obj = {
-                        "report_id": f"HB-{datetime.now().strftime('%Y%m%d')}-{random.randint(1000,9999)}",
-                        "name": user_name or "Guest", "age": user_age, "gender": user_gender,
-                        "date": datetime.now().strftime("%d %b %Y, %I:%M %p"),
-                        "time_short": datetime.now().strftime("%I:%M:%S %p"),
-                        "bpm": bpm, "resp": resp_rate, "rmssd": rmssd, "stress_en": s_en,
-                        "stress_bn": s_bn, "energy": energy, "max_hr": m_hr, "quality": qual,
-                        "advice": adv, "hr_signal": hr_sig, "fs": fs, "photo_bytes": photo
-                    }
-                    st.session_state.last_result = res_obj
-                    st.session_state.scan_history.append(res_obj)
+                if len(rgb_signals) > 50:
+                    res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
+                    if res_obj:
+                        st.session_state.last_result = res_obj
+                        st.session_state.scan_history.append(res_obj)
+                    else:
+                        st.warning("সঠিক পালস পাওয়া যায়নি। ভালো আলোতে স্থির হয়ে আবার চেষ্টা করুন।")
                 else:
-                    st.warning("সঠিক পালস পাওয়া যায়নি। ভালো আলোতে স্থির হয়ে আবার চেষ্টা করুন।")
-            else:
-                st.warning(f"পর্যাপ্ত ডেটা পাওয়া যায়নি ({len(rgb_signals)} samples)। অন্তত ২০ সেকেন্ড স্ক্যান করুন।")
+                    st.warning(f"পর্যাপ্ত ডেটা পাওয়া যায়নি ({len(rgb_signals)} samples)। অন্তত ২০ সেকেন্ড স্ক্যান করুন।")
+
+    else:
+        st.info("💡 নেটওয়ার্ক ফায়ারওয়ালের কারণে লাইভ ক্যামেরা দেরি করলে, আপনার ফোন বা ল্যাপটপের ক্যামেরা দিয়ে মুখের ওপর আলো রেখে **১৫-৩০ সেকেন্ডের একটি ভিডিও** রেকর্ড করে নিচে আপলোড করুন:")
+        uploaded_vid = st.file_uploader("ফেস ভিডিও আপলোড করুন (.mp4, .mov, .avi)", type=["mp4", "mov", "avi", "mkv"])
+        if uploaded_vid is not None:
+            if st.button("🚀 ভিডিও বিশ্লেষণ করে মেডিকেল রিপোর্ট তৈরি করুন", use_container_width=True):
+                with st.spinner("🧬 ভিডিও ফ্রেম থেকে বায়ো-সিগন্যাল বিশ্লেষণ চলছে..."):
+                    tfile = tempfile.NamedTemporaryFile(delete=False)
+                    tfile.write(uploaded_vid.read())
+                    cap = cv2.VideoCapture(tfile.name)
+                    fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
+                    face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+
+                    rgb_signals, timestamps = [], []
+                    photo = None
+                    idx = 0
+                    while True:
+                        ret, frame = cap.read()
+                        if not ret:
+                            break
+                        h, w, _ = frame.shape
+                        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                        faces = face_cascade.detectMultiScale(gray, 1.2, 5)
+                        if len(faces) > 0:
+                            (fx, fy, fw, fh) = faces[0]
+                            if photo is None and idx > int(fps_vid * 2):
+                                crop = frame[max(fy-20,0):min(fy+fh+20,h), max(fx-15,0):min(fx+fw+15,w)]
+                                _, enc = cv2.imencode('.jpg', crop)
+                                photo = enc.tobytes()
+                            boxes = [
+                                (fx + int(fw*0.25), fy + int(fh*0.12), fx + int(fw*0.75), fy + int(fh*0.28)),
+                                (fx + int(fw*0.15), fy + int(fh*0.50), fx + int(fw*0.35), fy + int(fh*0.68)),
+                                (fx + int(fw*0.65), fy + int(fh*0.50), fx + int(fw*0.85), fy + int(fh*0.68))
+                            ]
+                            rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1,y1,x2,y2) in boxes if x2>x1 and y2>y1]
+                            if rois:
+                                rgb_signals.append(np.mean(rois, axis=0))
+                                timestamps.append(idx / fps_vid)
+                        idx += 1
+                    cap.release()
+
+                    if len(rgb_signals) > 50:
+                        res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
+                        if res_obj:
+                            st.session_state.last_result = res_obj
+                            st.session_state.scan_history.append(res_obj)
+                        else:
+                            st.warning("ভিডিওতে স্পষ্ট পালস সিগন্যাল পাওয়া যায়নি। মুখের ওপর ভালো আলো রেখে স্থির ভিডিও দিন।")
+                    else:
+                        st.warning("ভিডিওতে মুখ শনাক্ত করা যায়নি বা ভিডিওটি অনেক ছোট (অন্তত ১৫ সেকেন্ডের ভিডিও দিন)।")
 
     if st.session_state.last_result:
         res = st.session_state.last_result
