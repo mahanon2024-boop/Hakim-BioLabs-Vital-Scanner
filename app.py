@@ -1,6 +1,6 @@
 import streamlit as st
-from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
-import av, io, time, os, random, threading, tempfile
+import streamlit.components.v1 as components
+import base64, io, time, os, random
 import cv2
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
@@ -16,8 +16,8 @@ for key, val in [("scan_history", []), ("last_result", None), ("active_tip", Non
     if key not in st.session_state:
         st.session_state[key] = val
 
-# ফেস ডিটেক্টর লোড করা (ব্যাকগ্রাউন্ড থ্রেড-সেফ, কোনো @st.cache_resource ছাড়াই)
-def create_face_detector():
+@st.cache_resource
+def load_face_detector():
     xml_path = "haarcascade_frontalface_default.xml"
     try:
         if os.path.exists(xml_path) and hasattr(cv2, "CascadeClassifier"):
@@ -41,12 +41,8 @@ LANG_DATA = {
         "tabs": ["📸 Vital Scanner", "🧘 Breathing Coach", "📊 Scan History", "ℹ️ About Hakim BioLabs"],
         "profile": "👤 Subject Profile (Printed on PDF & Share Card)",
         "name": "Full Name:", "age": "Age:", "gender": "Gender:",
-        "mode_label": "Select Scanning Mode:",
-        "modes": ["📱 Live Camera (WebRTC)", "💻 Firewall-Safe Video Scan (100% Working)"],
         "dur": "Scan Duration (sec):",
-        "analyze_btn": "📊 Analyze Live Scan & Generate PDF",
-        "vid_info": "💻 Record a 15-25s well-lit face video with your phone or laptop camera and upload below:",
-        "vid_btn": "🚀 Analyze Video & Generate Report",
+        "cam_guide": "👇 Click **Start Live Camera** below, align your face in good light, and stay still until the 30s scan completes automatically!",
         "tips_title": "💡 Personalized AI Health Tips (Click to View)",
         "tip_btns": ["💧 Hydration & Diet", "🏃 Fitness & Exercise", "😴 Sleep & Recovery"],
     },
@@ -55,12 +51,8 @@ LANG_DATA = {
         "tabs": ["📸 ভাইটাল স্ক্যানার", "🧘 ব্রিদিং কোচ", "📊 স্ক্যান হিস্ট্রি", "ℹ️ Hakim BioLabs পরিচিতি"],
         "profile": "👤 ইউজার প্রোফাইল (PDF ও শেয়ার কার্ডে প্রিন্ট হবে)",
         "name": "পূর্ণ নাম:", "age": "বয়স:", "gender": "লিঙ্গ:",
-        "mode_label": "স্ক্যানিং মাধ্যম বেছে নিন:",
-        "modes": ["📱 লাইভ ক্যামেরা (WebRTC)", "💻 ফায়ারওয়াল-সেফ ভিডিও স্ক্যান (১০০% কার্যকর)"],
         "dur": "স্ক্যান সময় (সেকেন্ড):",
-        "analyze_btn": "📊 লাইভ স্ক্যান বিশ্লেষণ ও PDF তৈরি করুন",
-        "vid_info": "💻 আপনার ফোন বা ল্যাপটপের ক্যামেরা দিয়ে মুখের ওপর আলো রেখে ১৫-২৫ সেকেন্ডের ভিডিও রেকর্ড করে আপলোড করুন:",
-        "vid_btn": "🚀 ভিডিও বিশ্লেষণ করে মেডিকেল রিপোর্ট তৈরি করুন",
+        "cam_guide": "👇 নিচের **Start Live Camera** বাটনে ক্লিক করে ক্যামেরা চালু করুন এবং মুখের ওপর আলো রেখে স্থির তাকান—স্ক্যান শেষে অটোমেটিক রিপোর্ট তৈরি হবে!",
         "tips_title": "💡 স্মার্ট AI স্বাস্থ্য পরামর্শ (যেকোনো বাটনে ক্লিক করুন)",
         "tip_btns": ["💧 পানি ও ডায়েট পরামর্শ", "🏃 ব্যায়াম ও ফিটনেস", "😴 ঘুম ও রিকভারি গাইড"],
     },
@@ -69,12 +61,8 @@ LANG_DATA = {
         "tabs": ["📸 Био-сканер", "🧘 Дыхание 4-7-8", "📊 История", "ℹ️ О Hakim BioLabs"],
         "profile": "👤 Профиль пользователя (для PDF-отчета)",
         "name": "Полное имя:", "age": "Возраст:", "gender": "Пол:",
-        "mode_label": "Выберите режим сканирования:",
-        "modes": ["📱 Живая камера (WebRTC)", "💻 Загрузить видео (100% надежно)"],
         "dur": "Длительность (сек):",
-        "analyze_btn": "📊 Анализировать и создать PDF",
-        "vid_info": "💻 Запишите видео лица (15-25 сек) при хорошем освещении и загрузите ниже:",
-        "vid_btn": "🚀 Анализировать видео и создать отчет",
+        "cam_guide": "👇 Нажмите **Start Live Camera** ниже, держите лицо в кадре при хорошем освещении — отчет создастся автоматически!",
         "tips_title": "💡 Персональные ИИ-советы по здоровью",
         "tip_btns": ["💧 Вода и питание", "🏃 Фитнес и активность", "😴 Сон и восстановление"],
     }
@@ -88,51 +76,6 @@ T = LANG_DATA[lang]
 st.markdown("<h1 style='text-align:center; color:#00d4ff; margin-bottom:0;'>🧬 Hakim BioLabs — Vital Intelligence Suite</h1>", unsafe_allow_html=True)
 st.markdown(f"<p style='text-align:center; color:#a0aab5; margin-bottom:2px;'>{T['subtitle']}</p>", unsafe_allow_html=True)
 st.markdown("<p style='text-align:center; color:#06d6a0; font-weight:bold;'>⚡ Engineered & Developed by Azizul Hakim</p>", unsafe_allow_html=True)
-
-RTC_CONFIGURATION = RTCConfiguration({
-    "iceServers": [
-        {"urls": ["stun:google.com"]},
-        {"urls": ["stun:stun.relay.metered.ca:80"]},
-        {"urls": ["turn:global.relay.metered.ca:80", "turn:global.relay.metered.ca:443"], "username": "openrelayproject", "credential": "openrelayproject"},
-    ]
-})
-
-def encode_jpg_bytes(rgb_crop):
-    buf = io.BytesIO()
-    Image.fromarray(rgb_crop).save(buf, format="JPEG", quality=88)
-    return buf.getvalue()
-
-# শুধুমাত্র মানুষের মুখ শনাক্ত হলেই কপাল ও দুই গালের ৩টি জোন রিটার্ন করবে
-def detect_face_zones(rgb_frame, cascade, smooth_face=None):
-    h, w, _ = rgb_frame.shape
-    if cascade is None:
-        return None, [], None, False
-
-    gray = cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2GRAY)
-    gray = cv2.equalizeHist(gray)
-    faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=6, minSize=(85, 85))
-
-    if len(faces) == 0:
-        return None, [], None, False
-
-    raw_face = max(faces, key=lambda r: r[2] * r[3])
-
-    if smooth_face is not None:
-        alpha = 0.55
-        fx = int(alpha * raw_face[0] + (1 - alpha) * smooth_face[0])
-        fy = int(alpha * raw_face[1] + (1 - alpha) * smooth_face[1])
-        fw = int(alpha * raw_face[2] + (1 - alpha) * smooth_face[2])
-        fh = int(alpha * raw_face[3] + (1 - alpha) * smooth_face[3])
-    else:
-        fx, fy, fw, fh = int(raw_face[0]), int(raw_face[1]), int(raw_face[2]), int(raw_face[3])
-
-    boxes = [
-        (fx + int(fw * 0.28), fy + int(fh * 0.10), fx + int(fw * 0.72), fy + int(fh * 0.23)),  # কপাল
-        (fx + int(fw * 0.16), fy + int(fh * 0.52), fx + int(fw * 0.35), fy + int(fh * 0.67)),  # বাম গাল
-        (fx + int(fw * 0.65), fy + int(fh * 0.52), fx + int(fw * 0.84), fy + int(fh * 0.67)),  # ডান গাল
-    ]
-    face_rect = (max(fx - 15, 0), max(fy - 20, 0), min(fx + fw + 15, w), min(fy + fh + 20, h))
-    return face_rect, boxes, (fx, fy, fw, fh), True
 
 def safe_pdf_text(text):
     return str(text).replace("—", "-").replace("–", "-").encode("latin-1", "replace").decode("latin-1")
@@ -355,82 +298,203 @@ def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_
         }
     return None
 
-class BioSignalProcessor:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.rgb_signals, self.timestamps = [], []
-        self.active_seconds = 0.0
-        self.last_frame_time = None
-        self.captured_photo_bytes = None
-        self.scan_duration = 30
-        self.cascade = create_face_detector()
-        self.smooth_face = None
+# কাস্টম HTML5 লাইভ ক্যামেরা ওয়েব-কম্পোনেন্ট (চীন, রাশিয়া ও বিশ্বের সব ল্যাপটপ-ফোনে ১০০% কাজ করবে!)
+def live_camera_scanner_widget(duration_sec=30):
+    html_code = f"""
+    <div style="background:#0d1321; border:2px solid #00d4ff; border-radius:14px; padding:14px; text-align:center; font-family:sans-serif; color:white;">
+      <div id="status_bar" style="background:#182238; padding:10px; border-radius:8px; font-weight:bold; font-size:15px; color:#ffd166; margin-bottom:10px;">
+        📷 Ready — Click "Start Live Camera" to begin {duration_sec}s scan
+      </div>
+      <div style="position:relative; display:inline-block; max-width:100%;">
+        <video id="vid" autoplay playsinline muted style="display:none;"></video>
+        <canvas id="cvs" width="440" height="330" style="width:100%; max-width:440px; border-radius:10px; background:#000; border:1px solid #334;"></canvas>
+      </div>
+      <div style="width:100%; max-width:440px; height:10px; background:#1e293b; border-radius:5px; margin:10px auto; overflow:hidden;">
+        <div id="prog" style="width:0%; height:100%; background:#00d4ff; transition:width 0.2s;"></div>
+      </div>
+      <div style="margin-top:10px;">
+        <button id="start_btn" onclick="startCam()" style="background:#06d6a0; color:#000; border:none; padding:10px 22px; font-size:15px; font-weight:bold; border-radius:8px; cursor:pointer;">
+          ▶️ Start Live Camera
+        </button>
+        <button id="reset_btn" onclick="resetCam()" style="background:#ef476f; color:#fff; border:none; padding:10px 18px; font-size:14px; font-weight:bold; border-radius:8px; cursor:pointer; display:none; margin-left:8px;">
+          🔄 Reset
+        </button>
+      </div>
+    </div>
 
-    def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
-        rgb_frame = frame.to_ndarray(format="rgb24")
-        rgb_frame = np.fliplr(rgb_frame).copy()
-        clean_rgb = rgb_frame.copy()
-        h, w, _ = rgb_frame.shape
-        now = time.time()
+    <script>
+      const DURATION = {duration_sec};
+      const vid = document.getElementById('vid');
+      const cvs = document.getElementById('cvs');
+      const ctx = cvs.getContext('2d', {{ willReadFrequently: true }});
+      const statusBar = document.getElementById('status_bar');
+      const progBar = document.getElementById('prog');
+      const startBtn = document.getElementById('start_btn');
+      const resetBtn = document.getElementById('reset_btn');
 
-        with self.lock:
-            if self.last_frame_time is None:
-                self.last_frame_time = now
-            dt = min(now - self.last_frame_time, 0.5)
-            self.last_frame_time = now
+      let running = false;
+      let signals = [];
+      let times = [];
+      let activeSec = 0;
+      let lastTick = null;
+      let snapshotB64 = "";
+      let streamObj = null;
 
-            face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, self.cascade, self.smooth_face)
+      function sendToStreamlit(payload) {{
+        window.parent.postMessage({{
+          isStreamlitMessage: true,
+          type: "streamlit:setComponentValue",
+          value: payload
+        }}, "*");
+      }}
 
-            if detected:
-                self.smooth_face = new_face
-                if self.active_seconds < self.scan_duration:
-                    self.active_seconds += dt
-                    if self.captured_photo_bytes is None and self.active_seconds >= 2.5:
-                        fx1, fy1, fx2, fy2 = face_rect
-                        if fx2 > fx1 and fy2 > fy1:
-                            self.captured_photo_bytes = encode_jpg_bytes(clean_rgb[fy1:fy2, fx1:fx2])
+      window.parent.postMessage({{ isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1 }}, "*");
 
-                    rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1, y1, x2, y2) in boxes if x2 > x1 and y2 > y1]
-                    if rois:
-                        self.rgb_signals.append(np.mean(rois, axis=0))
-                        self.timestamps.append(self.active_seconds)
+      async function startCam() {{
+        try {{
+          streamObj = await navigator.mediaDevices.getUserMedia({{ video: {{ facingMode: "user", width: 440, height: 330 }}, audio: false }});
+          vid.srcObject = streamObj;
+          await vid.play();
+          running = true;
+          signals = [];
+          times = [];
+          activeSec = 0;
+          lastTick = performance.now();
+          snapshotB64 = "";
+          startBtn.style.display = "none";
+          resetBtn.style.display = "inline-block";
+          requestAnimationFrame(processLoop);
+        }} catch (err) {{
+          statusBar.style.color = "#ff4d6d";
+          statusBar.innerText = "⚠️ Camera Permission Denied or Not Found!";
+        }}
+      }}
 
-                for (x1, y1, x2, y2) in boxes:
-                    rgb_frame[max(y1,0):min(y1+3,h), max(x1,0):min(x2,w)] = [0, 255, 127]
-                    rgb_frame[max(y2-3,0):min(y2,h), max(x1,0):min(x2,w)] = [0, 255, 127]
-                    rgb_frame[max(y1,0):min(y2,h), max(x1,0):min(x1+3,w)] = [0, 255, 127]
-                    rgb_frame[max(y1,0):min(y2,h), max(x2-3,0):min(x2,w)] = [0, 255, 127]
-            else:
-                self.smooth_face = None
-                gx1, gy1, gx2, gy2 = int(w*0.28), int(h*0.16), int(w*0.72), int(h*0.84)
-                rgb_frame[gy1:gy1+3, gx1:gx2] = [255, 77, 109]
-                rgb_frame[gy2-3:gy2, gx1:gx2] = [255, 77, 109]
-                rgb_frame[gy1:gy2, gx1:gx1+3] = [255, 77, 109]
-                rgb_frame[gy1:gy2, gx2-3:gx2] = [255, 77, 109]
+      function resetCam() {{
+        running = false;
+        if (streamObj) streamObj.getTracks().forEach(t => t.stop());
+        signals = [];
+        times = [];
+        activeSec = 0;
+        progBar.style.width = "0%";
+        statusBar.style.color = "#ffd166";
+        statusBar.innerText = "📷 Reset complete — Click Start Live Camera";
+        startBtn.style.display = "inline-block";
+        resetBtn.style.display = "none";
+      }}
 
-            pil_img = Image.fromarray(rgb_frame)
-            draw = ImageDraw.Draw(pil_img)
-            font_hud = ImageFont.load_default(size=17)
+      // ব্রাউজারের ভেতরেই রিয়েল-টাইম ফেস-জোন ও স্কিন-টোন ডিটেকশন
+      function detectFaceBox(imgData, w, h) {{
+        const d = imgData.data;
+        let minX = w, maxX = 0, minY = h, maxY = 0, count = 0;
+        for (let y = Math.floor(h * 0.12); y < Math.floor(h * 0.88); y += 3) {{
+          for (let x = Math.floor(w * 0.18); x < Math.floor(w * 0.82); x += 3) {{
+            const i = (y * w + x) * 4;
+            const r = d[i], g = d[i+1], b = d[i+2];
+            if (r > 65 && g > 40 && b > 20 && r > g && r > b && Math.abs(r - g) > 12) {{
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+              count++;
+            }}
+          }}
+        }}
+        const bw = maxX - minX, bh = maxY - minY;
+        if (count > 260 && bw > 75 && bw < w * 0.78 && bh > 85 && bh < h * 0.85) {{
+          return {{ x: minX, y: minY, w: bw, h: bh }};
+        }}
+        return null;
+      }}
 
-            if self.active_seconds < self.scan_duration:
-                rem = int(self.scan_duration - self.active_seconds) + 1
-                prog_ratio = min(self.active_seconds / self.scan_duration, 1.0)
-                draw.rectangle([10, 10, w - 10, 44], fill=(10, 20, 40))
-                if detected:
-                    draw.text((18, 17), f"FACE LOCKED • SCANNING: {rem}s LEFT", fill=(0, 255, 136), font=font_hud)
-                else:
-                    draw.text((18, 17), f"NO FACE DETECTED • PAUSED ({rem}s)", fill=(255, 77, 109), font=font_hud)
+      function sampleZoneRGB(imgData, w, x1, y1, x2, y2) {{
+        const d = imgData.data;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let y = Math.max(0, y1); y < y2; y++) {{
+          for (let x = Math.max(0, x1); x < x2; x++) {{
+            const i = (y * w + x) * 4;
+            r += d[i]; g += d[i+1]; b += d[i+2]; n++;
+          }}
+        }}
+        return n > 0 ? [r/n, g/n, b/n] : null;
+      }}
 
-                draw.rectangle([10, h - 18, w - 10, h - 8], fill=(30, 40, 60))
-                draw.rectangle([10, h - 18, 10 + int((w - 20) * prog_ratio), h - 8], fill=(0, 212, 255))
-            else:
-                draw.rectangle([10, 10, w - 10, 50], fill=(6, 150, 100))
-                draw.text((18, 19), "SCAN COMPLETE! Click 'Analyze' Button Below", fill=(255, 255, 255), font=font_hud)
-                draw.rectangle([10, h - 18, w - 10, h - 8], fill=(0, 255, 136))
+      function processLoop(now) {{
+        if (!running) return;
+        const w = cvs.width, h = cvs.height;
+        const dt = Math.min((now - lastTick) / 1000.0, 0.25);
+        lastTick = now;
 
-            rgb_frame = np.array(pil_img)
+        // মিরর ভিউ ড্র করা
+        ctx.save();
+        ctx.scale(-1, 1);
+        ctx.drawImage(vid, -w, 0, w, h);
+        ctx.restore();
 
-        return av.VideoFrame.from_ndarray(rgb_frame, format="rgb24")
+        const frame = ctx.getImageData(0, 0, w, h);
+        const face = detectFaceBox(frame, w, h);
+
+        if (face) {{
+          activeSec += dt;
+          // কপাল ও দুই গালের ৩টি জোন
+          const z1 = [Math.floor(face.x + face.w*0.28), Math.floor(face.y + face.h*0.10), Math.floor(face.x + face.w*0.72), Math.floor(face.y + face.h*0.23)];
+          const z2 = [Math.floor(face.x + face.w*0.16), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.36), Math.floor(face.y + face.h*0.66)];
+          const z3 = [Math.floor(face.x + face.w*0.64), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.84), Math.floor(face.y + face.h*0.66)];
+
+          const c1 = sampleZoneRGB(frame, w, ...z1);
+          const c2 = sampleZoneRGB(frame, w, ...z2);
+          const c3 = sampleZoneRGB(frame, w, ...z3);
+
+          if (c1 && c2 && c3) {{
+            signals.push([(c1[0]+c2[0]+c3[0])/3, (c1[1]+c2[1]+c3[1])/3, (c1[2]+c2[2]+c3[2])/3]);
+            times.push(activeSec);
+          }}
+
+          // ৩ সেকেন্ডে সাবজেক্টের ছবি ক্যাপচার (বক্স আঁকার আগে ক্লিন ফ্রেম থেকে)
+          if (!snapshotB64 && activeSec >= 2.5) {{
+            snapshotB64 = cvs.toDataURL("image/jpeg", 0.85);
+          }}
+
+          // কপাল ও দুই গালের ৩টি উজ্জ্বল সবুজ বক্স আঁকা
+          ctx.strokeStyle = "#00ff88";
+          ctx.lineWidth = 2.5;
+          [z1, z2, z3].forEach(z => ctx.strokeRect(z[0], z[1], z[2]-z[0], z[3]-z[1]));
+
+          const rem = Math.max(0, Math.ceil(DURATION - activeSec));
+          statusBar.style.color = "#06d6a0";
+          statusBar.innerText = `✅ FACE LOCKED • Scanning: ${{rem}}s left (${{signals.length}} samples)`;
+          progBar.style.width = `${{Math.min((activeSec / DURATION) * 100, 100)}}%`;
+        }} else {{
+          // মুখ না থাকলে লাল গাইড বক্স ও টাইমার পজ
+          ctx.strokeStyle = "#ff4d6d";
+          ctx.lineWidth = 3;
+          ctx.strokeRect(w*0.28, h*0.16, w*0.44, h*0.68);
+          statusBar.style.color = "#ff4d6d";
+          statusBar.innerText = "⚠️ NO FACE DETECTED — Align your face inside the red box";
+        }}
+
+        if (activeSec >= DURATION) {{
+          running = false;
+          if (streamObj) streamObj.getTracks().forEach(t => t.stop());
+          statusBar.style.background = "#069668";
+          statusBar.style.color = "#ffffff";
+          statusBar.innerText = "🎉 SCAN COMPLETE! Generating your Vital Report...";
+          progBar.style.background = "#00ff88";
+          sendToStreamlit({{
+            done: true,
+            signals: signals,
+            times: times,
+            photo: snapshotB64,
+            ts: Date.now()
+          }});
+          return;
+        }}
+
+        requestAnimationFrame(processLoop);
+      }}
+    </script>
+    """
+    return components.html(html_code, height=465)
 
 tab1, tab2, tab3, tab4 = st.tabs(T["tabs"])
 
@@ -441,82 +505,43 @@ with tab1:
         user_age = c2.number_input(T["age"], 10, 100, 22)
         user_gender = c3.selectbox(T["gender"], ["Male", "Female", "Other"])
 
-    scan_mode = st.radio(T["mode_label"], T["modes"], horizontal=True)
+    scan_duration = st.selectbox(T["dur"], [20, 30, 45], index=1)
+    st.info(T["cam_guide"])
 
-    if scan_mode == T["modes"][0]:
-        scan_duration = st.selectbox(T["dur"], [20, 30, 45], index=1)
-        st.caption("ℹ️ Face the camera in good light. Timer runs ONLY when your face is locked. Click Analyze when the top green banner says 'SCAN COMPLETE!'.")
-        ctx = webrtc_streamer(
-            key="hakim-biolabs-rppg", mode=WebRtcMode.SENDRECV, rtc_configuration=RTC_CONFIGURATION,
-            video_processor_factory=BioSignalProcessor,
-            media_stream_constraints={"video": {"width": {"ideal": 480}, "height": {"ideal": 360}}, "audio": False},
-            async_processing=True,
-        )
-        if ctx.video_processor:
-            ctx.video_processor.scan_duration = scan_duration
+    # চীন, রাশিয়া ও বিশ্বের যেকোনো দেশে সরাসরি চলার উপযোগী Live Camera Scanner
+    scan_payload = live_camera_scanner_widget(scan_duration)
 
-        if st.button(T["analyze_btn"], use_container_width=True):
-            if ctx.video_processor:
-                with ctx.video_processor.lock:
-                    rgb_signals = list(ctx.video_processor.rgb_signals)
-                    timestamps = list(ctx.video_processor.timestamps)
-                    photo = ctx.video_processor.captured_photo_bytes
-                    active_sec = ctx.video_processor.active_seconds
+    if isinstance(scan_payload, dict) and scan_payload.get("done"):
+        if st.session_state.get("last_processed_ts") != scan_payload.get("ts"):
+            st.session_state["last_processed_ts"] = scan_payload.get("ts")
+            rgb_signals = scan_payload.get("signals", [])
+            timestamps = scan_payload.get("times", [])
+            photo_b64 = scan_payload.get("photo", "")
+            photo_bytes = None
+            if photo_b64 and "," in photo_b64:
+                try:
+                    raw_bytes = base64.b64decode(photo_b64.split(",")[1])
+                    pil_p = Image.open(io.BytesIO(raw_bytes))
+                    pw, ph = pil_p.size
+                    crop_p = pil_p.crop((int(pw*0.22), int(ph*0.08), int(pw*0.78), int(ph*0.92)))
+                    pbuf = io.BytesIO()
+                    crop_p.save(pbuf, format="JPEG", quality=88)
+                    photo_bytes = pbuf.getvalue()
+                except Exception:
+                    pass
 
-                if active_sec < 12.0 or len(rgb_signals) < 60:
-                    st.error(f"❌ কোনো মুখ শনাক্ত হয়নি বা পর্যাপ্ত সময় মুখ রাখা হয়নি ({int(active_sec)}s)। দয়া করে ভালো আলোতে ক্যামেরার সামনে মুখ রেখে অন্তত ১৫-৩০ সেকেন্ড স্ক্যান করুন!")
+            if len(rgb_signals) > 60:
+                res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo_bytes, user_name, user_age, user_gender)
+                if res_obj:
+                    st.session_state.last_result = res_obj
+                    st.session_state.scan_history.append(res_obj)
                 else:
-                    res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
-                    if res_obj:
-                        st.session_state.last_result = res_obj
-                        st.session_state.scan_history.append(res_obj)
-                    else:
-                        st.warning("Weak pulse signal. Please try again in bright, even lighting.")
-    else:
-        st.info(T["vid_info"])
-        uploaded_vid = st.file_uploader("Upload Video (.mp4, .mov, .avi)", type=["mp4", "mov", "avi", "mkv"])
-        if uploaded_vid and st.button(T["vid_btn"], use_container_width=True):
-            with st.spinner("🧬 Analyzing optical bio-signals..."):
-                tfile = tempfile.NamedTemporaryFile(delete=False)
-                tfile.write(uploaded_vid.read())
-                cap = cv2.VideoCapture(tfile.name)
-                fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                cascade = create_face_detector()
-                smooth_face = None
-                rgb_signals, timestamps, photo, idx, valid_frames = [], [], None, 0, 0
-                while True:
-                    ret, frame = cap.read()
-                    if not ret:
-                        break
-                    rgb_frame = frame[:, :, ::-1].copy()
-                    face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, cascade, smooth_face)
-                    if detected:
-                        smooth_face = new_face
-                        valid_frames += 1
-                        if photo is None and valid_frames > int(fps_vid * 2):
-                            fx1, fy1, fx2, fy2 = face_rect
-                            if fx2 > fx1 and fy2 > fy1:
-                                photo = encode_jpg_bytes(rgb_frame[fy1:fy2, fx1:fx2])
-                        rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1, y1, x2, y2) in boxes if x2 > x1 and y2 > y1]
-                        if rois:
-                            rgb_signals.append(np.mean(rois, axis=0))
-                            timestamps.append(idx / fps_vid)
-                    idx += 1
-                cap.release()
-                if len(rgb_signals) < 60:
-                    st.error("❌ ভিডিওতে মানুষের মুখ শনাক্ত করা যায়নি! দয়া করে ভালো আলোতে মুখের স্পষ্ট ভিডিও আপলোড করুন।")
-                else:
-                    res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender)
-                    if res_obj:
-                        st.session_state.last_result = res_obj
-                        st.session_state.scan_history.append(res_obj)
-                    else:
-                        st.warning("Clear pulse wave not found. Ensure good lighting on your face.")
+                    st.warning("Weak pulse signal detected. Please try again in brighter lighting.")
 
     if st.session_state.last_result is not None:
         res = st.session_state.last_result
         st.divider()
-        st.success(f"✅ Scan Complete! ({res['fs']:.1f} FPS | Quality: {res['quality']}%)")
+        st.success(f"✅ Scan Complete! ({res['fs']:.1f} FPS | Signal Quality: {res['quality']}%)")
         tc1, tc2 = st.columns([1, 4])
         if res.get("photo_bytes"):
             tc1.image(res["photo_bytes"], caption="Subject ID", use_container_width=True)
