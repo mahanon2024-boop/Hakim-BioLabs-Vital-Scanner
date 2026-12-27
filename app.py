@@ -1,7 +1,6 @@
 import streamlit as st
 import streamlit.components.v1 as components
-import base64, io, time, os, random
-import cv2
+import base64, io, time, os, random, json, zlib
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 from fpdf import FPDF
@@ -12,27 +11,9 @@ from datetime import datetime
 
 st.set_page_config(page_title="Hakim BioLabs | Bio-Scanner", page_icon="🧬", layout="centered")
 
-for key, val in [("scan_history", []), ("last_result", None), ("active_tip", None)]:
+for key, val in [("scan_history", []), ("last_result", None), ("active_tip", None), ("processed_id", "")]:
     if key not in st.session_state:
         st.session_state[key] = val
-
-@st.cache_resource
-def load_face_detector():
-    xml_path = "haarcascade_frontalface_default.xml"
-    try:
-        if os.path.exists(xml_path) and hasattr(cv2, "CascadeClassifier"):
-            clf = cv2.CascadeClassifier(xml_path)
-            if not clf.empty():
-                return clf
-        if hasattr(cv2, "data") and hasattr(cv2, "CascadeClassifier"):
-            builtin = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-            if os.path.exists(builtin):
-                clf = cv2.CascadeClassifier(builtin)
-                if not clf.empty():
-                    return clf
-    except Exception:
-        pass
-    return None
 
 # মাল্টি-ল্যাঙ্গুয়েজ সাপোর্ট
 LANG_DATA = {
@@ -42,7 +23,7 @@ LANG_DATA = {
         "profile": "👤 Subject Profile (Printed on PDF & Share Card)",
         "name": "Full Name:", "age": "Age:", "gender": "Gender:",
         "dur": "Scan Duration (sec):",
-        "cam_guide": "👇 Click **Start Live Camera** below, align your face in good light, and stay still until the 30s scan completes automatically!",
+        "cam_guide": "👇 Click **Start Live Camera** below, align your face in good light, and stay still—your report will appear automatically when finished!",
         "tips_title": "💡 Personalized AI Health Tips (Click to View)",
         "tip_btns": ["💧 Hydration & Diet", "🏃 Fitness & Exercise", "😴 Sleep & Recovery"],
     },
@@ -298,8 +279,31 @@ def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_
         }
     return None
 
-# কাস্টম HTML5 লাইভ ক্যামেরা ওয়েব-কম্পোনেন্ট (চীন, রাশিয়া ও বিশ্বের সব ল্যাপটপ-ফোনে ১০০% কাজ করবে!)
-def live_camera_scanner_widget(duration_sec=30):
+# --- অটো-সাবমিট ব্রিজ: ব্রাউজারের ক্যামেরা স্ক্যান শেষ হলে ডেটা রিসিভ করা ---
+if "scan_data" in st.query_params:
+    raw_q = st.query_params["scan_data"]
+    scan_sid = st.query_params.get("sid", "")
+    if raw_q and scan_sid != st.session_state.processed_id:
+        try:
+            decoded = json.loads(base64.urlsafe_b64decode(raw_q.encode()).decode())
+            s_vals = decoded.get("s", [])
+            t_vals = decoded.get("t", [])
+            u_n = decoded.get("n", "Azizul Hakim")
+            u_a = int(decoded.get("a", 22))
+            u_g = decoded.get("g", "Male")
+            if len(s_vals) > 50:
+                res_obj = compute_vitals_from_signals(s_vals, t_vals, None, u_n, u_a, u_g)
+                if res_obj:
+                    st.session_state.last_result = res_obj
+                    st.session_state.scan_history.append(res_obj)
+                    st.session_state.processed_id = scan_sid
+        except Exception:
+            pass
+    st.query_params.clear()
+
+def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
+    safe_n = json.dumps(u_name)
+    safe_g = json.dumps(u_gender)
     html_code = f"""
     <div style="background:#0d1321; border:2px solid #00d4ff; border-radius:14px; padding:14px; text-align:center; font-family:sans-serif; color:white;">
       <div id="status_bar" style="background:#182238; padding:10px; border-radius:8px; font-weight:bold; font-size:15px; color:#ffd166; margin-bottom:10px;">
@@ -324,6 +328,10 @@ def live_camera_scanner_widget(duration_sec=30):
 
     <script>
       const DURATION = {duration_sec};
+      const U_NAME = {safe_n};
+      const U_AGE = {int(u_age)};
+      const U_GENDER = {safe_g};
+
       const vid = document.getElementById('vid');
       const cvs = document.getElementById('cvs');
       const ctx = cvs.getContext('2d', {{ willReadFrequently: true }});
@@ -337,18 +345,8 @@ def live_camera_scanner_widget(duration_sec=30):
       let times = [];
       let activeSec = 0;
       let lastTick = null;
-      let snapshotB64 = "";
+      let lastSampleTime = -1;
       let streamObj = null;
-
-      function sendToStreamlit(payload) {{
-        window.parent.postMessage({{
-          isStreamlitMessage: true,
-          type: "streamlit:setComponentValue",
-          value: payload
-        }}, "*");
-      }}
-
-      window.parent.postMessage({{ isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1 }}, "*");
 
       async function startCam() {{
         try {{
@@ -360,7 +358,7 @@ def live_camera_scanner_widget(duration_sec=30):
           times = [];
           activeSec = 0;
           lastTick = performance.now();
-          snapshotB64 = "";
+          lastSampleTime = -1;
           startBtn.style.display = "none";
           resetBtn.style.display = "inline-block";
           requestAnimationFrame(processLoop);
@@ -377,13 +375,13 @@ def live_camera_scanner_widget(duration_sec=30):
         times = [];
         activeSec = 0;
         progBar.style.width = "0%";
+        statusBar.style.background = "#182238";
         statusBar.style.color = "#ffd166";
         statusBar.innerText = "📷 Reset complete — Click Start Live Camera";
         startBtn.style.display = "inline-block";
         resetBtn.style.display = "none";
       }}
 
-      // ব্রাউজারের ভেতরেই রিয়েল-টাইম ফেস-জোন ও স্কিন-টোন ডিটেকশন
       function detectFaceBox(imgData, w, h) {{
         const d = imgData.data;
         let minX = w, maxX = 0, minY = h, maxY = 0, count = 0;
@@ -401,7 +399,7 @@ def live_camera_scanner_widget(duration_sec=30):
           }}
         }}
         const bw = maxX - minX, bh = maxY - minY;
-        if (count > 260 && bw > 75 && bw < w * 0.78 && bh > 85 && bh < h * 0.85) {{
+        if (count > 240 && bw > 70 && bw < w * 0.80 && bh > 80 && bh < h * 0.88) {{
           return {{ x: minX, y: minY, w: bw, h: bh }};
         }}
         return null;
@@ -416,7 +414,11 @@ def live_camera_scanner_widget(duration_sec=30):
             r += d[i]; g += d[i+1]; b += d[i+2]; n++;
           }}
         }}
-        return n > 0 ? [r/n, g/n, b/n] : null;
+        return n > 0 ? [+(r/n).toFixed(2), +(g/n).toFixed(2), +(b/n).toFixed(2)] : null;
+      }}
+
+      function toUrlSafeBase64(str) {{
+        return btoa(unescape(encodeURIComponent(str))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
       }}
 
       function processLoop(now) {{
@@ -425,7 +427,6 @@ def live_camera_scanner_widget(duration_sec=30):
         const dt = Math.min((now - lastTick) / 1000.0, 0.25);
         lastTick = now;
 
-        // মিরর ভিউ ড্র করা
         ctx.save();
         ctx.scale(-1, 1);
         ctx.drawImage(vid, -w, 0, w, h);
@@ -436,26 +437,22 @@ def live_camera_scanner_widget(duration_sec=30):
 
         if (face) {{
           activeSec += dt;
-          // কপাল ও দুই গালের ৩টি জোন
           const z1 = [Math.floor(face.x + face.w*0.28), Math.floor(face.y + face.h*0.10), Math.floor(face.x + face.w*0.72), Math.floor(face.y + face.h*0.23)];
           const z2 = [Math.floor(face.x + face.w*0.16), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.36), Math.floor(face.y + face.h*0.66)];
           const z3 = [Math.floor(face.x + face.w*0.64), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.84), Math.floor(face.y + face.h*0.66)];
 
-          const c1 = sampleZoneRGB(frame, w, ...z1);
-          const c2 = sampleZoneRGB(frame, w, ...z2);
-          const c3 = sampleZoneRGB(frame, w, ...z3);
-
-          if (c1 && c2 && c3) {{
-            signals.push([(c1[0]+c2[0]+c3[0])/3, (c1[1]+c2[1]+c3[1])/3, (c1[2]+c2[2]+c3[2])/3]);
-            times.push(activeSec);
+          // প্রতি সেকেন্ডে ~15 স্যাম্পল নেওয়া (যাতে ডেটা নিখুঁত ও হালকা থাকে)
+          if (activeSec - lastSampleTime >= 0.065) {{
+            lastSampleTime = activeSec;
+            const c1 = sampleZoneRGB(frame, w, ...z1);
+            const c2 = sampleZoneRGB(frame, w, ...z2);
+            const c3 = sampleZoneRGB(frame, w, ...z3);
+            if (c1 && c2 && c3) {{
+              signals.push([+((c1[0]+c2[0]+c3[0])/3).toFixed(2), +((c1[1]+c2[1]+c3[1])/3).toFixed(2), +((c1[2]+c2[2]+c3[2])/3).toFixed(2)]);
+              times.push(+activeSec.toFixed(3));
+            }}
           }}
 
-          // ৩ সেকেন্ডে সাবজেক্টের ছবি ক্যাপচার (বক্স আঁকার আগে ক্লিন ফ্রেম থেকে)
-          if (!snapshotB64 && activeSec >= 2.5) {{
-            snapshotB64 = cvs.toDataURL("image/jpeg", 0.85);
-          }}
-
-          // কপাল ও দুই গালের ৩টি উজ্জ্বল সবুজ বক্স আঁকা
           ctx.strokeStyle = "#00ff88";
           ctx.lineWidth = 2.5;
           [z1, z2, z3].forEach(z => ctx.strokeRect(z[0], z[1], z[2]-z[0], z[3]-z[1]));
@@ -465,7 +462,6 @@ def live_camera_scanner_widget(duration_sec=30):
           statusBar.innerText = `✅ FACE LOCKED • Scanning: ${{rem}}s left (${{signals.length}} samples)`;
           progBar.style.width = `${{Math.min((activeSec / DURATION) * 100, 100)}}%`;
         }} else {{
-          // মুখ না থাকলে লাল গাইড বক্স ও টাইমার পজ
           ctx.strokeStyle = "#ff4d6d";
           ctx.lineWidth = 3;
           ctx.strokeRect(w*0.28, h*0.16, w*0.44, h*0.68);
@@ -478,15 +474,16 @@ def live_camera_scanner_widget(duration_sec=30):
           if (streamObj) streamObj.getTracks().forEach(t => t.stop());
           statusBar.style.background = "#069668";
           statusBar.style.color = "#ffffff";
-          statusBar.innerText = "🎉 SCAN COMPLETE! Generating your Vital Report...";
+          statusBar.innerText = "🎉 SCAN COMPLETE! Loading your Vital Report...";
           progBar.style.background = "#00ff88";
-          sendToStreamlit({{
-            done: true,
-            signals: signals,
-            times: times,
-            photo: snapshotB64,
-            ts: Date.now()
-          }});
+
+          const payload = JSON.stringify({{ s: signals, t: times, n: U_NAME, a: U_AGE, g: U_GENDER }});
+          const b64 = toUrlSafeBase64(payload);
+          const sid = Date.now().toString();
+          const url = new URL(window.parent.location.href);
+          url.searchParams.set("scan_data", b64);
+          url.searchParams.set("sid", sid);
+          window.parent.location.href = url.toString();
           return;
         }}
 
@@ -494,7 +491,7 @@ def live_camera_scanner_widget(duration_sec=30):
       }}
     </script>
     """
-    return components.html(html_code, height=465)
+    components.html(html_code, height=465)
 
 tab1, tab2, tab3, tab4 = st.tabs(T["tabs"])
 
@@ -508,50 +505,20 @@ with tab1:
     scan_duration = st.selectbox(T["dur"], [20, 30, 45], index=1)
     st.info(T["cam_guide"])
 
-    # চীন, রাশিয়া ও বিশ্বের যেকোনো দেশে সরাসরি চলার উপযোগী Live Camera Scanner
-    scan_payload = live_camera_scanner_widget(scan_duration)
+    live_camera_scanner_widget(scan_duration, user_name, user_age, user_gender)
 
-    if isinstance(scan_payload, dict) and scan_payload.get("done"):
-        if st.session_state.get("last_processed_ts") != scan_payload.get("ts"):
-            st.session_state["last_processed_ts"] = scan_payload.get("ts")
-            rgb_signals = scan_payload.get("signals", [])
-            timestamps = scan_payload.get("times", [])
-            photo_b64 = scan_payload.get("photo", "")
-            photo_bytes = None
-            if photo_b64 and "," in photo_b64:
-                try:
-                    raw_bytes = base64.b64decode(photo_b64.split(",")[1])
-                    pil_p = Image.open(io.BytesIO(raw_bytes))
-                    pw, ph = pil_p.size
-                    crop_p = pil_p.crop((int(pw*0.22), int(ph*0.08), int(pw*0.78), int(ph*0.92)))
-                    pbuf = io.BytesIO()
-                    crop_p.save(pbuf, format="JPEG", quality=88)
-                    photo_bytes = pbuf.getvalue()
-                except Exception:
-                    pass
-
-            if len(rgb_signals) > 60:
-                res_obj = compute_vitals_from_signals(rgb_signals, timestamps, photo_bytes, user_name, user_age, user_gender)
-                if res_obj:
-                    st.session_state.last_result = res_obj
-                    st.session_state.scan_history.append(res_obj)
-                else:
-                    st.warning("Weak pulse signal detected. Please try again in brighter lighting.")
-
+    # স্ক্যান শেষ হলে অটোমেটিক রিপোর্ট ও PDF ডাউনলোড বাটন দেখাবে
     if st.session_state.last_result is not None:
         res = st.session_state.last_result
         st.divider()
         st.success(f"✅ Scan Complete! ({res['fs']:.1f} FPS | Signal Quality: {res['quality']}%)")
-        tc1, tc2 = st.columns([1, 4])
-        if res.get("photo_bytes"):
-            tc1.image(res["photo_bytes"], caption="Subject ID", use_container_width=True)
-        with tc2:
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("❤️ Heart Rate", f"{res['bpm']} BPM")
-            m2.metric("🫁 Respiration", f"{res['resp']} /min")
-            m3.metric("⚡ Energy", f"{res['energy']}/100")
-            m4.metric("📊 HRV", f"{int(res['rmssd'])} ms")
-            st.info(f"🧠 **Stress:** {res['stress_bn']} | 💡 {res['advice']}")
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("❤️ Heart Rate", f"{res['bpm']} BPM")
+        m2.metric("🫁 Respiration", f"{res['resp']} /min")
+        m3.metric("⚡ Energy", f"{res['energy']}/100")
+        m4.metric("📊 HRV", f"{int(res['rmssd'])} ms")
+        st.info(f"🧠 **Stress:** {res['stress_bn']} | 💡 {res['advice']}")
 
         st.line_chart(res['hr_signal'])
         dc1, dc2 = st.columns(2)
