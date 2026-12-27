@@ -23,7 +23,7 @@ LANG_DATA = {
         "profile": "👤 Subject Profile (Printed on PDF & Share Card)",
         "name": "Full Name:", "age": "Age:", "gender": "Gender:",
         "dur": "Scan Duration (sec):",
-        "cam_guide": "👇 Click **Start Live Camera** below, align your face inside the frame—your report with photo will appear automatically!",
+        "cam_guide": "👇 Click **Start Live Camera** below, place your face inside the center guide box—your report with photo will appear automatically!",
         "tips_title": "💡 Personalized AI Health Tips (Click to View)",
         "tip_btns": ["💧 Hydration & Diet", "🏃 Fitness & Exercise", "😴 Sleep & Recovery"],
     },
@@ -33,7 +33,7 @@ LANG_DATA = {
         "profile": "👤 ইউজার প্রোফাইল (PDF ও শেয়ার কার্ডে প্রিন্ট হবে)",
         "name": "পূর্ণ নাম:", "age": "বয়স:", "gender": "লিঙ্গ:",
         "dur": "স্ক্যান সময় (সেকেন্ড):",
-        "cam_guide": "👇 নিচের **Start Live Camera** বাটনে ক্লিক করে ক্যামেরা চালু করুন এবং মুখের ওপর আলো রেখে স্থির তাকান—স্ক্যান শেষে ছবিসহ রিপোর্ট অটোমেটিক তৈরি হবে!",
+        "cam_guide": "👇 নিচের **Start Live Camera** বাটনে ক্লিক করে ক্যামেরা চালু করুন এবং মাঝের বক্সে মুখ রাখুন—স্ক্যান শেষে ছবিসহ রিপোর্ট অটোমেটিক তৈরি হবে!",
         "tips_title": "💡 স্মার্ট AI স্বাস্থ্য পরামর্শ (যেকোনো বাটনে ক্লিক করুন)",
         "tip_btns": ["💧 পানি ও ডায়েট পরামর্শ", "🏃 ব্যায়াম ও ফিটনেস", "😴 ঘুম ও রিকভারি গাইড"],
     },
@@ -43,7 +43,7 @@ LANG_DATA = {
         "profile": "👤 Профиль пользователя (для PDF-отчета)",
         "name": "Полное имя:", "age": "Возраст:", "gender": "Пол:",
         "dur": "Длительность (сек):",
-        "cam_guide": "👇 Нажмите **Start Live Camera** ниже, держите лицо в кадре — отчет с фото создастся автоматически!",
+        "cam_guide": "👇 Нажмите **Start Live Camera** ниже и поместите лицо в рамку — отчет с фото создастся автоматически!",
         "tips_title": "💡 Персональные ИИ-советы по здоровью",
         "tip_btns": ["💧 Вода и питание", "🏃 Фитнес и активность", "😴 Сон и восстановление"],
     }
@@ -284,7 +284,6 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
     safe_n = json.dumps(u_name)
     safe_g = json.dumps(u_gender)
     html_code = f"""
-    <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
     <div style="background:#0d1321; border:2px solid #00d4ff; border-radius:14px; padding:14px; text-align:center; font-family:sans-serif; color:white;">
       <div id="status_bar" style="background:#182238; padding:10px; border-radius:8px; font-weight:bold; font-size:15px; color:#ffd166; margin-bottom:10px;">
         📷 Ready — Click "Start Live Camera" to begin {duration_sec}s scan
@@ -328,33 +327,9 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
       let lastSampleTime = -1;
       let snapshotB64 = "";
       let streamObj = null;
-      let latestLandmarks = null;
-      let faceMeshModel = null;
-
-      // MediaPipe AI FaceMesh ইনিশিয়ালাইজ (পেছনে লাল টি-শার্ট বা কাঠের আলমারি থাকলেও ১০০% শুধু মুখ চিনবে!)
-      if (typeof FaceMesh !== 'undefined') {{
-        faceMeshModel = new FaceMesh({{
-          locateFile: (file) => `https://jsdelivr.net{{file}}`
-        }});
-        faceMeshModel.setOptions({{
-          maxNumFaces: 1,
-          refineLandmarks: false,
-          minDetectionConfidence: 0.55,
-          minTrackingConfidence: 0.55
-        }});
-        faceMeshModel.onResults((results) => {{
-          if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {{
-            latestLandmarks = results.multiFaceLandmarks[0];
-          }} else {{
-            latestLandmarks = null;
-          }}
-        }});
-      }}
 
       async function startCam() {{
         try {{
-          statusBar.style.color = "#00d4ff";
-          statusBar.innerText = "⏳ Initializing AI Face Tracker & Camera...";
           streamObj = await navigator.mediaDevices.getUserMedia({{ video: {{ facingMode: "user", width: 440, height: 330 }}, audio: false }});
           vid.srcObject = streamObj;
           await vid.play();
@@ -365,7 +340,6 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
           lastTick = performance.now();
           lastSampleTime = -1;
           snapshotB64 = "";
-          latestLandmarks = null;
           startBtn.style.display = "none";
           resetBtn.style.display = "inline-block";
           requestAnimationFrame(processLoop);
@@ -382,7 +356,6 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         times = [];
         activeSec = 0;
         snapshotB64 = "";
-        latestLandmarks = null;
         progBar.style.width = "0%";
         statusBar.style.background = "#182238";
         statusBar.style.color = "#ffd166";
@@ -391,15 +364,77 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         resetBtn.style.display = "none";
       }}
 
-      function sampleZoneRGB(imgData, w, h, cx, cy, halfSize) {{
+      // পিওর-জাভাস্ক্রিপ্ট সেন্টার-গাইডেড ফেস ভ্যালিডেশন (কোনো CDN ছাড়াই লাল টি-শার্ট ও কাঠের আলমারি উপেক্ষা করে শুধু মুখ ধরবে)
+      function detectCenteredFace(imgData, w, h) {{
         const d = imgData.data;
-        const x1 = Math.max(0, Math.floor(cx - halfSize));
-        const y1 = Math.max(0, Math.floor(cy - halfSize));
-        const x2 = Math.min(w - 1, Math.floor(cx + halfSize));
-        const y2 = Math.min(h - 1, Math.floor(cy + halfSize));
+
+        // ১. গাইড বক্সের ভেতরে (লাল টি-শার্ট ও পাশের আলমারি বাদ দিয়ে) মুখের কেন্দ্র খোঁজা
+        const gx1 = Math.floor(w * 0.28), gx2 = Math.floor(w * 0.72);
+        const gy1 = Math.floor(h * 0.14), gy2 = Math.floor(h * 0.82);
+
+        let sumX = 0, sumY = 0, skinPts = 0;
+        for (let y = gy1; y < gy2; y += 2) {{
+          for (let x = gx1; x < gx2; x += 2) {{
+            const i = (y * w + x) * 4;
+            const r = d[i], g = d[i+1], b = d[i+2];
+            // ত্বকের রঙ যাচাই (উজ্জ্বল লাল টি-শার্ট R > 2.1*G বাদ দেওয়া হয়েছে)
+            if (r > 45 && g > 28 && b > 15 && r > g && r > b && r < g * 2.05) {{
+              sumX += x;
+              sumY += y;
+              skinPts++;
+            }}
+          }}
+        }}
+
+        // গাইড বক্সের ভেতরে পর্যাপ্ত মুখের ত্বক না থাকলে (ফাঁকা দেয়াল হলে) বাতিল
+        if (skinPts < 350) {{
+          return null;
+        }}
+
+        const cx = Math.floor(sumX / skinPts);
+        const cy = Math.floor(sumY / skinPts);
+
+        // মুখের আনুমানিক মাপ (কেন্দ্র থেকে নির্ধারিত, যাতে পাশের আলমারি যুক্ত না হয়)
+        const fw = Math.floor(w * 0.34);
+        const fh = Math.floor(h * 0.56);
+        const fx = Math.max(10, Math.min(w - fw - 10, cx - Math.floor(fw / 2)));
+        const fy = Math.max(10, Math.min(h - fh - 10, cy - Math.floor(fh * 0.48)));
+
+        // ২. বাম ও ডান পাশের প্রতিসাম্য (Facial Symmetry) ও টেক্সচার যাচাই (সমতল দেয়াল বাতিল করতে)
+        let diffSum = 0, lumMin = 255, lumMax = 0, samples = 0;
+        for (let y = fy + Math.floor(fh*0.15); y < fy + Math.floor(fh*0.75); y += 4) {{
+          for (let dx = 6; dx < Math.floor(fw * 0.42); dx += 4) {{
+            const lx = cx - dx;
+            const rx = cx + dx;
+            if (lx > 0 && rx < w) {{
+              const li = (y * w + lx) * 4;
+              const ri = (y * w + rx) * 4;
+              const lLum = 0.299*d[li] + 0.587*d[li+1] + 0.114*d[li+2];
+              const rLum = 0.299*d[ri] + 0.587*d[ri+1] + 0.114*d[ri+2];
+              diffSum += Math.abs(lLum - rLum);
+              if (lLum < lumMin) lumMin = lLum;
+              if (lLum > lumMax) lumMax = lLum;
+              samples++;
+            }}
+          }}
+        }}
+
+        const avgSymDiff = samples > 0 ? diffSum / samples : 99;
+        const contrastRange = lumMax - lumMin;
+
+        // সমতল দেয়ালে contrastRange খুব কম (< 22) থাকে, আর মানুষের মুখে চোখ/ভ্রু/নাকের ছায়ার কারণে > 25 হয়
+        if (contrastRange < 24 || avgSymDiff > 48) {{
+          return null;
+        }}
+
+        return {{ x: fx, y: fy, w: fw, h: fh }};
+      }}
+
+      function sampleZoneRGB(imgData, w, x1, y1, x2, y2) {{
+        const d = imgData.data;
         let r = 0, g = 0, b = 0, n = 0;
-        for (let y = y1; y <= y2; y++) {{
-          for (let x = x1; x <= x2; x++) {{
+        for (let y = Math.max(0, y1); y < y2; y++) {{
+          for (let x = Math.max(0, x1); x < x2; x++) {{
             const i = (y * w + x) * 4;
             r += d[i]; g += d[i+1]; b += d[i+2]; n++;
           }}
@@ -424,88 +459,69 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         return false;
       }}
 
-      async function processLoop(now) {{
+      function processLoop(now) {{
         if (!running) return;
         const w = cvs.width, h = cvs.height;
         const dt = Math.min((now - lastTick) / 1000.0, 0.25);
         lastTick = now;
 
-        // মিরর ইমেজ ক্যানভাসে আঁকা
         ctx.save();
         ctx.scale(-1, 1);
         ctx.drawImage(vid, -w, 0, w, h);
         ctx.restore();
 
-        // AI মডেল দিয়ে ফ্রেমে আসল মুখ খোঁজা
-        if (faceMeshModel) {{
-          try {{ await faceMeshModel.send({{ image: cvs }}); }} catch (e) {{}}
-        }}
-
         const frame = ctx.getImageData(0, 0, w, h);
+        const face = detectCenteredFace(frame, w, h);
 
-        if (latestLandmarks) {{
+        if (face) {{
           activeSec += dt;
 
-          // ল্যান্ডমার্ক থেকে কপাল (151), বাম গাল (50) ও ডান গালের (280) নিখুঁত পয়েন্ট বের করা
-          const fhPt = latestLandmarks[151];
-          const lcPt = latestLandmarks[50];
-          const rcPt = latestLandmarks[280];
-          const topPt = latestLandmarks[10];
-          const botPt = latestLandmarks[152];
-          const leftPt = latestLandmarks[234];
-          const rightPt = latestLandmarks[454];
-
-          const fx = leftPt.x * w, fy = topPt.y * h;
-          const fw = (rightPt.x - leftPt.x) * w, fh = (botPt.y - topPt.y) * h;
-
-          // সবুজ বক্স আঁকার আগেই ২.৫ সেকেন্ডে সাবজেক্টের ছবি ক্যাপচার
+          // সবুজ বক্স আঁকার আগেই ২.৫ সেকেন্ডে সাবজেক্টের পরিষ্কার ছবি ক্যাপচার
           if (!snapshotB64 && activeSec >= 2.5) {{
             const snapCvs = document.createElement('canvas');
             snapCvs.width = 180;
             snapCvs.height = 200;
             const sCtx = snapCvs.getContext('2d');
-            const sx = Math.max(0, fx - 18);
-            const sy = Math.max(0, fy - 24);
-            const sw = Math.min(w - sx, fw + 36);
-            const sh = Math.min(h - sy, fh + 40);
+            const sx = Math.max(0, face.x - 15);
+            const sy = Math.max(0, face.y - 25);
+            const sw = Math.min(w - sx, face.w + 30);
+            const sh = Math.min(h - sy, face.h + 40);
             sCtx.drawImage(cvs, sx, sy, sw, sh, 0, 0, 180, 200);
             snapshotB64 = snapCvs.toDataURL("image/jpeg", 0.80);
           }}
 
-          const boxR = Math.max(10, Math.floor(fw * 0.08));
-          const pts = [
-            {{ x: fhPt.x * w, y: fhPt.y * h }},
-            {{ x: lcPt.x * w, y: lcPt.y * h }},
-            {{ x: rcPt.x * w, y: rcPt.y * h }}
-          ];
+          // কপাল (Forehead) ও দুই গালের (Cheeks) ৩টি জোন
+          const z1 = [Math.floor(face.x + face.w*0.26), Math.floor(face.y + face.h*0.12), Math.floor(face.x + face.w*0.74), Math.floor(face.y + face.h*0.25)];
+          const z2 = [Math.floor(face.x + face.w*0.14), Math.floor(face.y + face.h*0.52), Math.floor(face.x + face.w*0.35), Math.floor(face.y + face.h*0.68)];
+          const z3 = [Math.floor(face.x + face.w*0.65), Math.floor(face.y + face.h*0.52), Math.floor(face.x + face.w*0.86), Math.floor(face.y + face.h*0.68)];
 
           if (activeSec - lastSampleTime >= 0.065) {{
             lastSampleTime = activeSec;
-            const c1 = sampleZoneRGB(frame, w, h, pts[0].x, pts[0].y, boxR);
-            const c2 = sampleZoneRGB(frame, w, h, pts[1].x, pts[1].y, boxR);
-            const c3 = sampleZoneRGB(frame, w, h, pts[2].x, pts[2].y, boxR);
+            const c1 = sampleZoneRGB(frame, w, ...z1);
+            const c2 = sampleZoneRGB(frame, w, ...z2);
+            const c3 = sampleZoneRGB(frame, w, ...z3);
             if (c1 && c2 && c3) {{
               signals.push([+((c1[0]+c2[0]+c3[0])/3).toFixed(2), +((c1[1]+c2[1]+c3[1])/3).toFixed(2), +((c1[2]+c2[2]+c3[2])/3).toFixed(2)]);
               times.push(+activeSec.toFixed(3));
             }}
           }}
 
-          // কপাল ও দুই গালের ৩টি নিখুঁত সবুজ বক্স আঁকা
+          // কপাল ও দুই গালের ৩টি উজ্জ্বল সবুজ বক্স আঁকা
           ctx.strokeStyle = "#00ff88";
           ctx.lineWidth = 2.5;
-          pts.forEach(p => ctx.strokeRect(p.x - boxR, p.y - boxR, boxR * 2, boxR * 2));
+          [z1, z2, z3].forEach(z => ctx.strokeRect(z[0], z[1], z[2]-z[0], z[3]-z[1]));
 
           const rem = Math.max(0, Math.ceil(DURATION - activeSec));
           statusBar.style.color = "#06d6a0";
-          statusBar.innerText = `✅ AI FACE LOCKED • Scanning: ${{rem}}s left (${{signals.length}} samples)`;
+          statusBar.innerText = `✅ FACE LOCKED • Scanning: ${{rem}}s left (${{signals.length}} samples)`;
           progBar.style.width = `${{Math.min((activeSec / DURATION) * 100, 100)}}%`;
         }} else {{
           // মুখ না থাকলে লাল গাইড বক্স ও টাইমার পজ
           ctx.strokeStyle = "#ff4d6d";
           ctx.lineWidth = 3;
-          ctx.strokeRect(w*0.28, h*0.16, w*0.44, h*0.68);
+          ctx.strokeRect(w*0.28, h*0.14, w*0.44, h*0.68);
           statusBar.style.color = "#ff4d6d";
-          statusBar.innerText = "⚠️ NO FACE DETECTED — Timer Paused (Align Face in Box)";
+          statusBar.innerText = "⚠️ NO FACE DETECTED — Align Face Inside Box";
         }}
 
         if (activeSec >= DURATION && signals.length >= 80) {{
