@@ -1,6 +1,6 @@
 import streamlit as st
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
-import av, io, time, os, random, threading, tempfile
+import av, io, time, os, random, threading, tempfile, urllib.request
 import cv2
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
@@ -12,11 +12,36 @@ from datetime import datetime
 
 st.set_page_config(page_title="Hakim BioLabs | Bio-Scanner", page_icon="🧬", layout="centered")
 
-for key, val in [("scan_history", []), ("last_result", None)]:
+for key, val in [("scan_history", []), ("last_result", None), ("active_tip", None)]:
     if key not in st.session_state:
         st.session_state[key] = val
 
-# মাল্টি-ল্যাঙ্গুয়েজ সাপোর্ট (English / বাংলা / Русский)
+# ফেস ডিটেকশন XML ফাইল নিশ্চিত করা (যাতে কপাল ও গালের বক্স ১০০% নিখুঁত থাকে)
+CASCADE_FILE = "haarcascade_frontalface_default.xml"
+if not os.path.exists(CASCADE_FILE):
+    try:
+        if hasattr(cv2, "data") and os.path.exists(cv2.data.haarcascades + CASCADE_FILE):
+            CASCADE_FILE = cv2.data.haarcascades + CASCADE_FILE
+        else:
+            urllib.request.urlretrieve(
+                "https://githubusercontent.com",
+                CASCADE_FILE
+            )
+    except Exception:
+        pass
+
+@st.cache_resource
+def load_face_detector():
+    try:
+        if hasattr(cv2, "CascadeClassifier") and os.path.exists(CASCADE_FILE):
+            clf = cv2.CascadeClassifier(CASCADE_FILE)
+            if not clf.empty():
+                return clf
+    except Exception:
+        pass
+    return None
+
+# মাল্টি-ল্যাঙ্গুয়েজ সাপোর্ট
 LANG_DATA = {
     "English": {
         "subtitle": "Contactless Vital Scanner • Clinical-Style PDF Reports • AI Stress Coach",
@@ -79,43 +104,35 @@ RTC_CONFIGURATION = RTCConfiguration({
     ]
 })
 
-# নিরাপদ ইমেজ ও ফেস জোন প্রসেসর (Python 3.14 ও সব OpenCV ভার্সনে ১০০% কাজ করবে)
-def get_safe_cascade():
-    try:
-        if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
-            c = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-            if not c.empty():
-                return c
-    except Exception:
-        pass
-    return None
-
 def encode_jpg_bytes(rgb_crop):
     buf = io.BytesIO()
     Image.fromarray(rgb_crop).save(buf, format="JPEG", quality=88)
     return buf.getvalue()
 
-def detect_face_zones(rgb_frame, cascade=None):
+def detect_face_zones(rgb_frame, cascade=None, last_face=None):
     h, w, _ = rgb_frame.shape
-    fx, fy, fw, fh = int(w * 0.28), int(h * 0.16), int(w * 0.44), int(h * 0.68)
+    detected = False
+    fx, fy, fw, fh = last_face if last_face else (int(w * 0.28), int(h * 0.16), int(w * 0.44), int(h * 0.68))
 
     if cascade is not None:
         try:
             gray = np.mean(rgb_frame, axis=2).astype(np.uint8)
-            faces = cascade.detectMultiScale(gray, 1.2, 5)
+            faces = cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(80, 80))
             if len(faces) > 0:
-                (fx, fy, fw, fh) = faces[0]
+                # সবচেয়ে বড় মুখটি বেছে নেওয়া
+                (fx, fy, fw, fh) = max(faces, key=lambda r: r[2] * r[3])
+                detected = True
         except Exception:
             pass
 
-    # কপাল ও দুই গালের ৩টি বায়ো-সিগন্যাল জোন
+    # কপাল (Forehead) ও দুই গালের (Left & Right Cheeks) নিখুঁত কো-অর্ডিনেট
     boxes = [
-        (fx + int(fw * 0.25), fy + int(fh * 0.12), fx + int(fw * 0.75), fy + int(fh * 0.28)),
-        (fx + int(fw * 0.15), fy + int(fh * 0.50), fx + int(fw * 0.35), fy + int(fh * 0.68)),
-        (fx + int(fw * 0.65), fy + int(fh * 0.50), fx + int(fw * 0.85), fy + int(fh * 0.68)),
+        (fx + int(fw * 0.28), fy + int(fh * 0.10), fx + int(fw * 0.72), fy + int(fh * 0.24)),  # কপাল
+        (fx + int(fw * 0.16), fy + int(fh * 0.52), fx + int(fw * 0.36), fy + int(fh * 0.68)),  # বাম গাল
+        (fx + int(fw * 0.64), fy + int(fh * 0.52), fx + int(fw * 0.84), fy + int(fh * 0.68)),  # ডান গাল
     ]
     face_rect = (max(fx - 15, 0), max(fy - 20, 0), min(fx + fw + 15, w), min(fy + fh + 20, h))
-    return face_rect, boxes
+    return face_rect, boxes, (fx, fy, fw, fh), detected
 
 def safe_pdf_text(text):
     return str(text).replace("—", "-").replace("–", "-").encode("latin-1", "replace").decode("latin-1")
@@ -174,6 +191,7 @@ def create_qr_code(data_str):
     buf.seek(0)
     return buf
 
+@st.cache_data(show_spinner=False)
 def generate_pdf_report(res):
     pdf = FPDF()
     pdf.add_page()
@@ -275,6 +293,7 @@ def generate_pdf_report(res):
     pdf.multi_cell(186, 4, "DISCLAIMER: For general wellness, fitness tracking, and educational purposes only. NOT a medical device.")
     return bytes(pdf.output())
 
+@st.cache_data(show_spinner=False)
 def generate_social_card(res):
     W, H = 800, 450
     img = Image.new("RGB", (W, H), color=(13, 19, 33))
@@ -340,7 +359,8 @@ class BioSignalProcessor:
         self.rgb_signals, self.timestamps = [], []
         self.start_time, self.captured_photo_bytes = None, None
         self.scan_duration = 30
-        self.cascade = get_safe_cascade()
+        self.cascade = load_face_detector()
+        self.last_face = None
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         rgb_frame = frame.to_ndarray(format="rgb24")
@@ -352,7 +372,9 @@ class BioSignalProcessor:
                 self.start_time = time.time()
             elapsed = time.time() - self.start_time
 
-            face_rect, boxes = detect_face_zones(rgb_frame, self.cascade)
+            face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, self.cascade, self.last_face)
+            if detected:
+                self.last_face = new_face
 
             if elapsed < self.scan_duration:
                 if self.captured_photo_bytes is None and elapsed >= 3.0:
@@ -365,12 +387,13 @@ class BioSignalProcessor:
                     self.rgb_signals.append(np.mean(rois, axis=0))
                     self.timestamps.append(elapsed)
 
-            # ওভারলে ড্রয়িং (NumPy দিয়ে ফাস্ট ও সেফ বক্স ড্রয়িং)
+            # কপাল ও দুই গালের ৩টি বক্স আঁকা (মুখ শনাক্ত হলে উজ্জ্বল সবুজ, নাহলে হলুদ)
+            box_color = [0, 255, 127] if detected else [255, 209, 102]
             for (x1, y1, x2, y2) in boxes:
-                rgb_frame[y1:y1+2, x1:x2] = [0, 255, 127]
-                rgb_frame[y2-2:y2, x1:x2] = [0, 255, 127]
-                rgb_frame[y1:y2, x1:x1+2] = [0, 255, 127]
-                rgb_frame[y1:y2, x2-2:x2] = [0, 255, 127]
+                rgb_frame[max(y1,0):min(y1+3,rgb_frame.shape[0]), max(x1,0):min(x2,rgb_frame.shape[1])] = box_color
+                rgb_frame[max(y2-3,0):min(y2,rgb_frame.shape[0]), max(x1,0):min(x2,rgb_frame.shape[1])] = box_color
+                rgb_frame[max(y1,0):min(y2,rgb_frame.shape[0]), max(x1,0):min(x1+3,rgb_frame.shape[1])] = box_color
+                rgb_frame[max(y1,0):min(y2,rgb_frame.shape[0]), max(x2-3,0):min(x2,rgb_frame.shape[1])] = box_color
 
         return av.VideoFrame.from_ndarray(rgb_frame, format="rgb24")
 
@@ -419,15 +442,17 @@ with tab1:
                 tfile.write(uploaded_vid.read())
                 cap = cv2.VideoCapture(tfile.name)
                 fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                cascade = get_safe_cascade()
+                cascade = load_face_detector()
+                last_face = None
                 rgb_signals, timestamps, photo, idx = [], [], None, 0
                 while True:
                     ret, frame = cap.read()
                     if not ret:
                         break
-                    # BGR থেকে RGB রূপান্তর (NumPy স্লাইসিং দিয়ে নিরাপদভাবে)
                     rgb_frame = frame[:, :, ::-1].copy()
-                    face_rect, boxes = detect_face_zones(rgb_frame, cascade)
+                    face_rect, boxes, new_face, detected = detect_face_zones(rgb_frame, cascade, last_face)
+                    if detected:
+                        last_face = new_face
                     if photo is None and idx > int(fps_vid * 2):
                         fx1, fy1, fx2, fy2 = face_rect
                         if fx2 > fx1 and fy2 > fy1:
@@ -448,8 +473,10 @@ with tab1:
                 else:
                     st.warning("Video too short (record at least 15s).")
 
-    if st.session_state.last_result:
+    # ফলাফল ও ডাউনলোড সেকশন (স্টেট-লকড, যাতে ডাউনলোড ক্লিক করলে হারিয়ে না যায়)
+    if st.session_state.last_result is not None:
         res = st.session_state.last_result
+        st.divider()
         st.success(f"✅ Scan Complete! ({res['fs']:.1f} FPS | Quality: {res['quality']}%)")
         tc1, tc2 = st.columns([1, 4])
         if res.get("photo_bytes"):
@@ -464,18 +491,39 @@ with tab1:
 
         st.line_chart(res['hr_signal'])
         dc1, dc2 = st.columns(2)
-        dc1.download_button("📄 Download Medical PDF Report", generate_pdf_report(res), f"HakimBioLabs_{res['report_id']}.pdf", "application/pdf", use_container_width=True)
-        dc2.download_button("🖼️ Download Social Card (.png)", generate_social_card(res), f"HakimBioLabs_{res['report_id']}.png", "image/png", use_container_width=True)
+        dc1.download_button(
+            "📄 Download Medical PDF Report",
+            data=generate_pdf_report(res),
+            file_name=f"HakimBioLabs_{res['report_id']}.pdf",
+            mime="application/pdf",
+            key="dl_pdf_btn",
+            use_container_width=True
+        )
+        dc2.download_button(
+            "🖼️ Download Social Card (.png)",
+            data=generate_social_card(res),
+            file_name=f"HakimBioLabs_{res['report_id']}.png",
+            mime="image/png",
+            key="dl_png_btn",
+            use_container_width=True
+        )
 
         # স্মার্ট AI Health Tips বাটনসমূহ
         st.subheader(T["tips_title"])
         b1, b2, b3 = st.columns(3)
-        if b1.button(T["tip_btns"][0], use_container_width=True):
+        if b1.button(T["tip_btns"][0], key="tip_hydro", use_container_width=True):
+            st.session_state.active_tip = "hydro"
+        if b2.button(T["tip_btns"][1], key="tip_fit", use_container_width=True):
+            st.session_state.active_tip = "fit"
+        if b3.button(T["tip_btns"][2], key="tip_sleep", use_container_width=True):
+            st.session_state.active_tip = "sleep"
+
+        if st.session_state.active_tip == "hydro":
             st.success(f"💧 **Hydration & Nutrition (For {res['bpm']} BPM):** Drink 250-300ml water now. Include potassium & magnesium-rich foods (banana, nuts, leafy greens) to support steady heart rhythm.")
-        if b2.button(T["tip_btns"][1], use_container_width=True):
+        elif st.session_state.active_tip == "fit":
             zone = "Light brisk walk or stretching" if res['energy'] < 65 else "Moderate cardio or strength training (Target HR: 110-145 BPM)"
             st.info(f"🏃 **Activity Recommendation (Energy {res['energy']}/100):** {zone}.")
-        if b3.button(T["tip_btns"][2], use_container_width=True):
+        elif st.session_state.active_tip == "sleep":
             st.warning(f"😴 **Recovery Guide (HRV {int(res['rmssd'])} ms):** Avoid caffeine 6 hours before bed and keep room temperature cool for deeper autonomic recovery.")
 
 with tab2:
