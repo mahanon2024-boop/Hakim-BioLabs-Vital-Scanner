@@ -1,6 +1,6 @@
 import streamlit as st
 import streamlit.components.v1 as components
-import base64, io, time, os, random, json, zlib
+import base64, io, time, os, random, json
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 from fpdf import FPDF
@@ -279,28 +279,6 @@ def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_
         }
     return None
 
-# --- অটো-সাবমিট ব্রিজ: ব্রাউজারের ক্যামেরা স্ক্যান শেষ হলে ডেটা রিসিভ করা ---
-if "scan_data" in st.query_params:
-    raw_q = st.query_params["scan_data"]
-    scan_sid = st.query_params.get("sid", "")
-    if raw_q and scan_sid != st.session_state.processed_id:
-        try:
-            decoded = json.loads(base64.urlsafe_b64decode(raw_q.encode()).decode())
-            s_vals = decoded.get("s", [])
-            t_vals = decoded.get("t", [])
-            u_n = decoded.get("n", "Azizul Hakim")
-            u_a = int(decoded.get("a", 22))
-            u_g = decoded.get("g", "Male")
-            if len(s_vals) > 50:
-                res_obj = compute_vitals_from_signals(s_vals, t_vals, None, u_n, u_a, u_g)
-                if res_obj:
-                    st.session_state.last_result = res_obj
-                    st.session_state.scan_history.append(res_obj)
-                    st.session_state.processed_id = scan_sid
-        except Exception:
-            pass
-    st.query_params.clear()
-
 def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
     safe_n = json.dumps(u_name)
     safe_g = json.dumps(u_gender)
@@ -417,8 +395,22 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         return n > 0 ? [+(r/n).toFixed(2), +(g/n).toFixed(2), +(b/n).toFixed(2)] : null;
       }}
 
-      function toUrlSafeBase64(str) {{
-        return btoa(unescape(encodeURIComponent(str))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+      function sendToPython(payloadStr) {{
+        try {{
+          // স্যান্ডবক্সড iframe থেকে Streamlit-এর নিজস্ব input ফিল্ডে অটো-টাইপ করে সাবমিট করা
+          const parentDoc = window.parent.document;
+          const inputs = parentDoc.querySelectorAll('input[type="text"]');
+          for (let inp of inputs) {{
+            if (inp.getAttribute('aria-label') === 'SCAN_BRIDGE_INPUT') {{
+              const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+              nativeInputValueSetter.call(inp, payloadStr);
+              inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+              inp.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
+              return true;
+            }}
+          }}
+        }} catch (e) {{}}
+        return false;
       }}
 
       function processLoop(now) {{
@@ -441,7 +433,6 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
           const z2 = [Math.floor(face.x + face.w*0.16), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.36), Math.floor(face.y + face.h*0.66)];
           const z3 = [Math.floor(face.x + face.w*0.64), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.84), Math.floor(face.y + face.h*0.66)];
 
-          // প্রতি সেকেন্ডে ~15 স্যাম্পল নেওয়া (যাতে ডেটা নিখুঁত ও হালকা থাকে)
           if (activeSec - lastSampleTime >= 0.065) {{
             lastSampleTime = activeSec;
             const c1 = sampleZoneRGB(frame, w, ...z1);
@@ -474,16 +465,11 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
           if (streamObj) streamObj.getTracks().forEach(t => t.stop());
           statusBar.style.background = "#069668";
           statusBar.style.color = "#ffffff";
-          statusBar.innerText = "🎉 SCAN COMPLETE! Loading your Vital Report...";
+          statusBar.innerText = "🎉 SCAN COMPLETE! Generating your Vital Report...";
           progBar.style.background = "#00ff88";
 
-          const payload = JSON.stringify({{ s: signals, t: times, n: U_NAME, a: U_AGE, g: U_GENDER }});
-          const b64 = toUrlSafeBase64(payload);
-          const sid = Date.now().toString();
-          const url = new URL(window.parent.location.href);
-          url.searchParams.set("scan_data", b64);
-          url.searchParams.set("sid", sid);
-          window.parent.location.href = url.toString();
+          const payloadStr = JSON.stringify({{ id: Date.now().toString(), s: signals, t: times, n: U_NAME, a: U_AGE, g: U_GENDER }});
+          sendToPython(payloadStr);
           return;
         }}
 
@@ -507,7 +493,29 @@ with tab1:
 
     live_camera_scanner_widget(scan_duration, user_name, user_age, user_gender)
 
-    # স্ক্যান শেষ হলে অটোমেটিক রিপোর্ট ও PDF ডাউনলোড বাটন দেখাবে
+    # হিডেন ব্রিজ ইনপুট (যা একই ডোমেইনের ভেতর থেকে অটোমেটিক সিগন্যাল রিসিভ করে)
+    st.markdown("<style>div[data-testid='stTextInput']:has(input[aria-label='SCAN_BRIDGE_INPUT']) {position:fixed; left:-9999px; opacity:0; height:0;}</style>", unsafe_allow_html=True)
+    bridge_raw = st.text_input("SCAN_BRIDGE_INPUT", key="scan_bridge_box", label_visibility="collapsed")
+
+    if bridge_raw:
+        try:
+            decoded = json.loads(bridge_raw)
+            scan_sid = decoded.get("id", "")
+            if scan_sid and scan_sid != st.session_state.processed_id:
+                s_vals = decoded.get("s", [])
+                t_vals = decoded.get("t", [])
+                u_n = decoded.get("n", user_name)
+                u_a = int(decoded.get("a", user_age))
+                u_g = decoded.get("g", user_gender)
+                if len(s_vals) > 50:
+                    res_obj = compute_vitals_from_signals(s_vals, t_vals, None, u_n, u_a, u_g)
+                    if res_obj:
+                        st.session_state.last_result = res_obj
+                        st.session_state.scan_history.append(res_obj)
+                        st.session_state.processed_id = scan_sid
+        except Exception:
+            pass
+
     if st.session_state.last_result is not None:
         res = st.session_state.last_result
         st.divider()
