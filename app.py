@@ -16,14 +16,22 @@ for key, val in [("scan_history", []), ("last_result", None), ("active_tip", Non
     if key not in st.session_state:
         st.session_state[key] = val
 
-# রিপোজিটরিতে থাকা haarcascade_frontalface_default.xml লোড করা
-@st.cache_resource
-def load_face_detector():
+# ফেস ডিটেক্টর লোড করা (ব্যাকগ্রাউন্ড থ্রেড-সেফ, কোনো @st.cache_resource ছাড়াই)
+def create_face_detector():
     xml_path = "haarcascade_frontalface_default.xml"
-    if os.path.exists(xml_path):
-        clf = cv2.CascadeClassifier(xml_path)
-        if not clf.empty():
-            return clf
+    try:
+        if os.path.exists(xml_path) and hasattr(cv2, "CascadeClassifier"):
+            clf = cv2.CascadeClassifier(xml_path)
+            if not clf.empty():
+                return clf
+        if hasattr(cv2, "data") and hasattr(cv2, "CascadeClassifier"):
+            builtin = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+            if os.path.exists(builtin):
+                clf = cv2.CascadeClassifier(builtin)
+                if not clf.empty():
+                    return clf
+    except Exception:
+        pass
     return None
 
 # মাল্টি-ল্যাঙ্গুয়েজ সাপোর্ট
@@ -94,7 +102,7 @@ def encode_jpg_bytes(rgb_crop):
     Image.fromarray(rgb_crop).save(buf, format="JPEG", quality=88)
     return buf.getvalue()
 
-# শুধুমাত্র প্রকৃত মানুষের মুখ শনাক্ত হলেই কপাল ও দুই গালের ৩টি জোন রিটার্ন করবে
+# শুধুমাত্র মানুষের মুখ শনাক্ত হলেই কপাল ও দুই গালের ৩টি জোন রিটার্ন করবে
 def detect_face_zones(rgb_frame, cascade, smooth_face=None):
     h, w, _ = rgb_frame.shape
     if cascade is None:
@@ -118,7 +126,6 @@ def detect_face_zones(rgb_frame, cascade, smooth_face=None):
     else:
         fx, fy, fw, fh = int(raw_face[0]), int(raw_face[1]), int(raw_face[2]), int(raw_face[3])
 
-    # কপাল (Forehead) ও দুই গালের (Left & Right Cheeks) নিখুঁত ৩টি জোন
     boxes = [
         (fx + int(fw * 0.28), fy + int(fh * 0.10), fx + int(fw * 0.72), fy + int(fh * 0.23)),  # কপাল
         (fx + int(fw * 0.16), fy + int(fh * 0.52), fx + int(fw * 0.35), fy + int(fh * 0.67)),  # বাম গাল
@@ -356,7 +363,7 @@ class BioSignalProcessor:
         self.last_frame_time = None
         self.captured_photo_bytes = None
         self.scan_duration = 30
-        self.cascade = load_face_detector()
+        self.cascade = create_face_detector()
         self.smooth_face = None
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
@@ -388,7 +395,6 @@ class BioSignalProcessor:
                         self.rgb_signals.append(np.mean(rois, axis=0))
                         self.timestamps.append(self.active_seconds)
 
-                # কপাল ও দুই গালের ৩টি উজ্জ্বল সবুজ বক্স আঁকা
                 for (x1, y1, x2, y2) in boxes:
                     rgb_frame[max(y1,0):min(y1+3,h), max(x1,0):min(x2,w)] = [0, 255, 127]
                     rgb_frame[max(y2-3,0):min(y2,h), max(x1,0):min(x2,w)] = [0, 255, 127]
@@ -429,9 +435,6 @@ class BioSignalProcessor:
 tab1, tab2, tab3, tab4 = st.tabs(T["tabs"])
 
 with tab1:
-    if not os.path.exists("haarcascade_frontalface_default.xml"):
-        st.error("⚠️ `haarcascade_frontalface_default.xml` ফাইলটি GitHub রিপোজিটরিতে আপলোড করুন!")
-
     with st.expander(T["profile"], expanded=True):
         c1, c2, c3 = st.columns([2, 1, 1])
         user_name = c1.text_input(T["name"], value="Azizul Hakim")
@@ -478,7 +481,7 @@ with tab1:
                 tfile.write(uploaded_vid.read())
                 cap = cv2.VideoCapture(tfile.name)
                 fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                cascade = load_face_detector()
+                cascade = create_face_detector()
                 smooth_face = None
                 rgb_signals, timestamps, photo, idx, valid_frames = [], [], None, 0, 0
                 while True:
