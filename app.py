@@ -23,7 +23,7 @@ LANG_DATA = {
         "profile": "👤 Subject Profile (Printed on PDF & Share Card)",
         "name": "Full Name:", "age": "Age:", "gender": "Gender:",
         "dur": "Scan Duration (sec):",
-        "cam_guide": "👇 Click **Start Live Camera** below, align your face in good light, and stay still—your report will appear automatically when finished!",
+        "cam_guide": "👇 Click **Start Live Camera** below, align your face inside the frame in good light—your report with photo will appear automatically!",
         "tips_title": "💡 Personalized AI Health Tips (Click to View)",
         "tip_btns": ["💧 Hydration & Diet", "🏃 Fitness & Exercise", "😴 Sleep & Recovery"],
     },
@@ -33,7 +33,7 @@ LANG_DATA = {
         "profile": "👤 ইউজার প্রোফাইল (PDF ও শেয়ার কার্ডে প্রিন্ট হবে)",
         "name": "পূর্ণ নাম:", "age": "বয়স:", "gender": "লিঙ্গ:",
         "dur": "স্ক্যান সময় (সেকেন্ড):",
-        "cam_guide": "👇 নিচের **Start Live Camera** বাটনে ক্লিক করে ক্যামেরা চালু করুন এবং মুখের ওপর আলো রেখে স্থির তাকান—স্ক্যান শেষে অটোমেটিক রিপোর্ট তৈরি হবে!",
+        "cam_guide": "👇 নিচের **Start Live Camera** বাটনে ক্লিক করে ক্যামেরা চালু করুন এবং মুখের ওপর আলো রেখে স্থির তাকান—স্ক্যান শেষে ছবিসহ রিপোর্ট অটোমেটিক তৈরি হবে!",
         "tips_title": "💡 স্মার্ট AI স্বাস্থ্য পরামর্শ (যেকোনো বাটনে ক্লিক করুন)",
         "tip_btns": ["💧 পানি ও ডায়েট পরামর্শ", "🏃 ব্যায়াম ও ফিটনেস", "😴 ঘুম ও রিকভারি গাইড"],
     },
@@ -43,7 +43,7 @@ LANG_DATA = {
         "profile": "👤 Профиль пользователя (для PDF-отчета)",
         "name": "Полное имя:", "age": "Возраст:", "gender": "Пол:",
         "dur": "Длительность (сек):",
-        "cam_guide": "👇 Нажмите **Start Live Camera** ниже, держите лицо в кадре при хорошем освещении — отчет создастся автоматически!",
+        "cam_guide": "👇 Нажмите **Start Live Camera** ниже, держите лицо в кадре при хорошем освещении — отчет с фото создастся автоматически!",
         "tips_title": "💡 Персональные ИИ-советы по здоровью",
         "tip_btns": ["💧 Вода и питание", "🏃 Фитнес и активность", "😴 Сон и восстановление"],
     }
@@ -148,8 +148,10 @@ def generate_pdf_report(res):
     pdf.cell(72, 5, "Scan Type: Contactless Optical")
     pdf.cell(58, 5, safe_pdf_text(f"Date: {res['date'].split(',')[0]}"), ln=True)
 
+    # ছবিসহ PDF প্রিন্ট
     if res.get("photo_bytes"):
-        pdf.image(io.BytesIO(res["photo_bytes"]), x=149, y=43, w=25, h=28)
+        pdf.image(io.BytesIO(res["photo_bytes"]), x=149, y=43, w=25, h=28, type="JPEG")
+        pdf.set_draw_color(15, 32, 65)
         pdf.rect(149, 43, 25, 28, 'D')
 
     qr_data = f"HakimBioLabs|ID:{res['report_id']}|Name:{res['name']}|HR:{res['bpm']}BPM|Energy:{res['energy']}/100"
@@ -249,7 +251,7 @@ def generate_social_card(res):
 
 def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender):
     duration = timestamps[-1] - timestamps[0]
-    if duration < 8.0:
+    if duration < 10.0:
         return None
     fs = len(rgb_signals) / duration
     arr = np.array(rgb_signals)
@@ -261,7 +263,7 @@ def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_
     resp_peaks, _ = find_peaks(bandpass_filter(u_rgb[:, 1], fs, 0.15, 0.5), distance=int(fs * 2.0))
     resp_rate = max(int((len(resp_peaks) / duration) * 60), 8)
 
-    if len(peaks) > 4:
+    if len(peaks) > 5:
         rr = np.diff(ut[peaks]) * 1000
         valid_rr = rr[(rr > 350) & (rr < 1500)]
         bpm = int(60000 / np.mean(valid_rr if len(valid_rr) > 2 else rr))
@@ -324,6 +326,7 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
       let activeSec = 0;
       let lastTick = null;
       let lastSampleTime = -1;
+      let snapshotB64 = "";
       let streamObj = null;
 
       async function startCam() {{
@@ -337,6 +340,7 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
           activeSec = 0;
           lastTick = performance.now();
           lastSampleTime = -1;
+          snapshotB64 = "";
           startBtn.style.display = "none";
           resetBtn.style.display = "inline-block";
           requestAnimationFrame(processLoop);
@@ -352,6 +356,7 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         signals = [];
         times = [];
         activeSec = 0;
+        snapshotB64 = "";
         progBar.style.width = "0%";
         statusBar.style.background = "#182238";
         statusBar.style.color = "#ffd166";
@@ -360,27 +365,73 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         resetBtn.style.display = "none";
       }}
 
-      function detectFaceBox(imgData, w, h) {{
+      // কঠোর ফেস ভ্যালিডেশন: ত্বকের রঙ + মুখের অনুপাত + চোখের কন্ট্রাস্ট যাচাই (দেয়াল বা বস্তুকে মুখ ধরবে না)
+      function detectHumanFace(imgData, w, h) {{
         const d = imgData.data;
-        let minX = w, maxX = 0, minY = h, maxY = 0, count = 0;
-        for (let y = Math.floor(h * 0.12); y < Math.floor(h * 0.88); y += 3) {{
-          for (let x = Math.floor(w * 0.18); x < Math.floor(w * 0.82); x += 3) {{
+        let minX = w, maxX = 0, minY = h, maxY = 0, skinCount = 0;
+        let sumX = 0, sumY = 0;
+
+        // ১. কেন্দ্রীয় অঞ্চলে ত্বকের পিক্সেল বিশ্লেষণ
+        for (let y = Math.floor(h * 0.10); y < Math.floor(h * 0.90); y += 3) {{
+          for (let x = Math.floor(w * 0.20); x < Math.floor(w * 0.80); x += 3) {{
             const i = (y * w + x) * 4;
             const r = d[i], g = d[i+1], b = d[i+2];
-            if (r > 65 && g > 40 && b > 20 && r > g && r > b && Math.abs(r - g) > 12) {{
+            // YCbCr স্কিন-টোন শর্ত
+            const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+            const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+            if (r > 60 && g > 38 && b > 20 && r > g && r > b && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173) {{
               if (x < minX) minX = x;
               if (x > maxX) maxX = x;
               if (y < minY) minY = y;
               if (y > maxY) maxY = y;
-              count++;
+              sumX += x;
+              sumY += y;
+              skinCount++;
             }}
           }}
         }}
-        const bw = maxX - minX, bh = maxY - minY;
-        if (count > 240 && bw > 70 && bw < w * 0.80 && bh > 80 && bh < h * 0.88) {{
-          return {{ x: minX, y: minY, w: bw, h: bh }};
+
+        const bw = maxX - minX;
+        const bh = maxY - minY;
+        if (skinCount < 320 || bw < 80 || bw > w * 0.65 || bh < 100 || bh > h * 0.82) {{
+          return null;
         }}
-        return null;
+
+        // মুখের উচ্চতা ও প্রস্থের অনুপাত যাচাই (মানুষের মুখ সাধারণত লম্বাটে বা ডিম্বাকৃতি হয়)
+        const aspect = bh / bw;
+        if (aspect < 1.05 || aspect > 1.85) {{
+          return null;
+        }}
+
+        // ২. চোখের অঞ্চল বনাম কপাল/গালের উজ্জ্বলতার পার্থক্য যাচাই (ফাঁকা দেয়াল বা হাত বাতিল করার জন্য)
+        const cx = Math.floor(sumX / skinCount);
+        const fy = minY;
+        const fh = bh;
+        const fw = Math.floor(bh / 1.32);
+        const fx = Math.max(10, Math.min(w - fw - 10, cx - Math.floor(fw / 2)));
+
+        function regionLuma(rx1, ry1, rx2, ry2) {{
+          let lum = 0, cnt = 0;
+          for (let y = Math.max(0, ry1); y < Math.min(h, ry2); y += 2) {{
+            for (let x = Math.max(0, rx1); x < Math.min(w, rx2); x += 2) {{
+              const idx = (y * w + x) * 4;
+              lum += 0.299 * d[idx] + 0.587 * d[idx+1] + 0.114 * d[idx+2];
+              cnt++;
+            }}
+          }}
+          return cnt > 0 ? lum / cnt : 0;
+        }}
+
+        const foreheadLum = regionLuma(fx + fw*0.30, fy + fh*0.10, fx + fw*0.70, fy + fh*0.24);
+        const eyeBandLum  = regionLuma(fx + fw*0.20, fy + fh*0.30, fx + fw*0.80, fy + fh*0.44);
+        const cheekLum    = regionLuma(fx + fw*0.20, fy + fh*0.50, fx + fw*0.80, fy + fh*0.66);
+
+        // চোখ ও ভ্রু কপাল ও গালের চেয়ে তুলনামূলক গাঢ় (Darker) হতেই হবে
+        if ((foreheadLum - eyeBandLum) < 7.0 || (cheekLum - eyeBandLum) < 6.0) {{
+          return null;
+        }}
+
+        return {{ x: fx, y: fy, w: fw, h: fh }};
       }}
 
       function sampleZoneRGB(imgData, w, x1, y1, x2, y2) {{
@@ -397,7 +448,6 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
 
       function sendToPython(payloadStr) {{
         try {{
-          // স্যান্ডবক্সড iframe থেকে Streamlit-এর নিজস্ব input ফিল্ডে অটো-টাইপ করে সাবমিট করা
           const parentDoc = window.parent.document;
           const inputs = parentDoc.querySelectorAll('input[type="text"]');
           for (let inp of inputs) {{
@@ -425,10 +475,25 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
         ctx.restore();
 
         const frame = ctx.getImageData(0, 0, w, h);
-        const face = detectFaceBox(frame, w, h);
+        const face = detectHumanFace(frame, w, h);
 
         if (face) {{
           activeSec += dt;
+
+          // সবুজ বক্স আঁকার আগেই ২.৫ সেকেন্ডে পরিষ্কার ছবি ক্যাপচার করা (PDF রিপোর্টের জন্য)
+          if (!snapshotB64 && activeSec >= 2.5) {{
+            const snapCvs = document.createElement('canvas');
+            snapCvs.width = 180;
+            snapCvs.height = 200;
+            const sCtx = snapCvs.getContext('2d');
+            const sx = Math.max(0, face.x - 15);
+            const sy = Math.max(0, face.y - 20);
+            const sw = Math.min(w - sx, face.w + 30);
+            const sh = Math.min(h - sy, face.h + 35);
+            sCtx.drawImage(cvs, sx, sy, sw, sh, 0, 0, 180, 200);
+            snapshotB64 = snapCvs.toDataURL("image/jpeg", 0.78);
+          }}
+
           const z1 = [Math.floor(face.x + face.w*0.28), Math.floor(face.y + face.h*0.10), Math.floor(face.x + face.w*0.72), Math.floor(face.y + face.h*0.23)];
           const z2 = [Math.floor(face.x + face.w*0.16), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.36), Math.floor(face.y + face.h*0.66)];
           const z3 = [Math.floor(face.x + face.w*0.64), Math.floor(face.y + face.h*0.50), Math.floor(face.x + face.w*0.84), Math.floor(face.y + face.h*0.66)];
@@ -444,6 +509,7 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
             }}
           }}
 
+          // কপাল ও দুই গালের ৩টি উজ্জ্বল সবুজ বক্স আঁকা
           ctx.strokeStyle = "#00ff88";
           ctx.lineWidth = 2.5;
           [z1, z2, z3].forEach(z => ctx.strokeRect(z[0], z[1], z[2]-z[0], z[3]-z[1]));
@@ -453,22 +519,23 @@ def live_camera_scanner_widget(duration_sec, u_name, u_age, u_gender):
           statusBar.innerText = `✅ FACE LOCKED • Scanning: ${{rem}}s left (${{signals.length}} samples)`;
           progBar.style.width = `${{Math.min((activeSec / DURATION) * 100, 100)}}%`;
         }} else {{
+          // মুখ না থাকলে টাইমার ও স্যাম্পলিং সম্পূর্ণ বন্ধ থাকবে
           ctx.strokeStyle = "#ff4d6d";
           ctx.lineWidth = 3;
           ctx.strokeRect(w*0.28, h*0.16, w*0.44, h*0.68);
           statusBar.style.color = "#ff4d6d";
-          statusBar.innerText = "⚠️ NO FACE DETECTED — Align your face inside the red box";
+          statusBar.innerText = "⚠️ NO FACE DETECTED — Timer Paused (Align Face in Box)";
         }}
 
-        if (activeSec >= DURATION) {{
+        if (activeSec >= DURATION && signals.length >= 80) {{
           running = false;
           if (streamObj) streamObj.getTracks().forEach(t => t.stop());
           statusBar.style.background = "#069668";
           statusBar.style.color = "#ffffff";
-          statusBar.innerText = "🎉 SCAN COMPLETE! Generating your Vital Report...";
+          statusBar.innerText = "🎉 SCAN COMPLETE! Generating Report with Photo...";
           progBar.style.background = "#00ff88";
 
-          const payloadStr = JSON.stringify({{ id: Date.now().toString(), s: signals, t: times, n: U_NAME, a: U_AGE, g: U_GENDER }});
+          const payloadStr = JSON.stringify({{ id: Date.now().toString(), s: signals, t: times, p: snapshotB64, n: U_NAME, a: U_AGE, g: U_GENDER }});
           sendToPython(payloadStr);
           return;
         }}
@@ -493,7 +560,6 @@ with tab1:
 
     live_camera_scanner_widget(scan_duration, user_name, user_age, user_gender)
 
-    # হিডেন ব্রিজ ইনপুট (যা একই ডোমেইনের ভেতর থেকে অটোমেটিক সিগন্যাল রিসিভ করে)
     st.markdown("<style>div[data-testid='stTextInput']:has(input[aria-label='SCAN_BRIDGE_INPUT']) {position:fixed; left:-9999px; opacity:0; height:0;}</style>", unsafe_allow_html=True)
     bridge_raw = st.text_input("SCAN_BRIDGE_INPUT", key="scan_bridge_box", label_visibility="collapsed")
 
@@ -504,11 +570,20 @@ with tab1:
             if scan_sid and scan_sid != st.session_state.processed_id:
                 s_vals = decoded.get("s", [])
                 t_vals = decoded.get("t", [])
+                p_b64  = decoded.get("p", "")
                 u_n = decoded.get("n", user_name)
                 u_a = int(decoded.get("a", user_age))
                 u_g = decoded.get("g", user_gender)
-                if len(s_vals) > 50:
-                    res_obj = compute_vitals_from_signals(s_vals, t_vals, None, u_n, u_a, u_g)
+
+                photo_bytes = None
+                if p_b64 and "," in p_b64:
+                    try:
+                        photo_bytes = base64.b64decode(p_b64.split(",")[1])
+                    except Exception:
+                        photo_bytes = None
+
+                if len(s_vals) >= 80:
+                    res_obj = compute_vitals_from_signals(s_vals, t_vals, photo_bytes, u_n, u_a, u_g)
                     if res_obj:
                         st.session_state.last_result = res_obj
                         st.session_state.scan_history.append(res_obj)
@@ -521,12 +596,16 @@ with tab1:
         st.divider()
         st.success(f"✅ Scan Complete! ({res['fs']:.1f} FPS | Signal Quality: {res['quality']}%)")
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("❤️ Heart Rate", f"{res['bpm']} BPM")
-        m2.metric("🫁 Respiration", f"{res['resp']} /min")
-        m3.metric("⚡ Energy", f"{res['energy']}/100")
-        m4.metric("📊 HRV", f"{int(res['rmssd'])} ms")
-        st.info(f"🧠 **Stress:** {res['stress_bn']} | 💡 {res['advice']}")
+        tc1, tc2 = st.columns([1, 4])
+        if res.get("photo_bytes"):
+            tc1.image(res["photo_bytes"], caption="Subject ID", use_container_width=True)
+        with tc2:
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("❤️ Heart Rate", f"{res['bpm']} BPM")
+            m2.metric("🫁 Respiration", f"{res['resp']} /min")
+            m3.metric("⚡ Energy", f"{res['energy']}/100")
+            m4.metric("📊 HRV", f"{int(res['rmssd'])} ms")
+            st.info(f"🧠 **Stress:** {res['stress_bn']} | 💡 {res['advice']}")
 
         st.line_chart(res['hr_signal'])
         dc1, dc2 = st.columns(2)
