@@ -21,7 +21,6 @@ if "last_result" not in st.session_state:
 st.markdown("<h1 style='text-align:center; color:#00d4ff;'>🧬 Hakim BioLabs — Vital Intelligence Suite</h1>", unsafe_allow_html=True)
 st.markdown("<p style='text-align:center; color:#06d6a0; font-weight:bold;'>⚡ Engineered & Developed by Azizul Hakim</p>", unsafe_allow_html=True)
 
-# TURN + STUN সার্ভার (ফায়ারওয়াল বাইপাস করার জন্য)
 RTC_CONFIGURATION = RTCConfiguration({
     "iceServers": [
         {"urls": ["stun:google.com"]},
@@ -231,7 +230,6 @@ def generate_social_card(res):
     buf.seek(0)
     return buf.getvalue()
 
-# সিগন্যাল প্রসেসিং কমন ফাংশন
 def compute_vitals_from_signals(rgb_signals, timestamps, photo, user_name, user_age, user_gender):
     duration = timestamps[-1] - timestamps[0]
     fs = len(rgb_signals) / duration
@@ -322,9 +320,13 @@ with tab1:
         user_age = c2.number_input("বয়স:", 10, 100, 22)
         user_gender = c3.selectbox("লিঙ্গ:", ["Male", "Female", "Other"])
 
-    scan_mode = st.radio("স্ক্যানিং মাধ্যম বেছে নিন:", ["🌐 Live WebRTC Camera (Direct)", "📹 Instant Video Scan (100% Network-Proof)"], horizontal=True)
+    scan_mode = st.radio(
+        "স্ক্যানিং মাধ্যম বেছে নিন:",
+        ["📱 Mobile / Direct Live Camera (WebRTC)", "💻 Laptop / Firewall-Safe Video Scan (100% Working)"],
+        horizontal=True
+    )
 
-    if scan_mode == "🌐 Live WebRTC Camera (Direct)":
+    if scan_mode == "📱 Mobile / Direct Live Camera (WebRTC)":
         scan_duration = st.selectbox("স্ক্যান সময় (সেকেন্ড):", [20, 30, 45], index=1)
         ctx = webrtc_streamer(
             key="hakim-biolabs-rppg",
@@ -355,7 +357,7 @@ with tab1:
                     st.warning(f"পর্যাপ্ত ডেটা পাওয়া যায়নি ({len(rgb_signals)} samples)। অন্তত ২০ সেকেন্ড স্ক্যান করুন।")
 
     else:
-        st.info("💡 নেটওয়ার্ক ফায়ারওয়ালের কারণে লাইভ ক্যামেরা দেরি করলে, আপনার ফোন বা ল্যাপটপের ক্যামেরা দিয়ে মুখের ওপর আলো রেখে **১৫-৩০ সেকেন্ডের একটি ভিডিও** রেকর্ড করে নিচে আপলোড করুন:")
+        st.info("💻 **ল্যাপটপ বা ফায়ারওয়াল নেটওয়ার্কের জন্য:** আপনার ল্যাপটপের **Camera অ্যাপ** (Windows Search -> Camera) বা ফোনের ক্যামেরা দিয়ে মুখের ওপর আলো রেখে **১৫-২৫ সেকেন্ডের একটি ভিডিও** রেকর্ড করে নিচে ড্র্যাগ-অ্যান্ড-ড্রপ করুন:")
         uploaded_vid = st.file_uploader("ফেস ভিডিও আপলোড করুন (.mp4, .mov, .avi)", type=["mp4", "mov", "avi", "mkv"])
         if uploaded_vid is not None:
             if st.button("🚀 ভিডিও বিশ্লেষণ করে মেডিকেল রিপোর্ট তৈরি করুন", use_container_width=True):
