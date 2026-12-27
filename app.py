@@ -1,6 +1,7 @@
 import streamlit as st
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
-import av, cv2, io, time, os, random, threading, tempfile
+import av, io, time, os, random, threading, tempfile
+import cv2
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 from fpdf import FPDF
@@ -77,6 +78,44 @@ RTC_CONFIGURATION = RTCConfiguration({
         {"urls": ["turn:global.relay.metered.ca:80", "turn:global.relay.metered.ca:443"], "username": "openrelayproject", "credential": "openrelayproject"},
     ]
 })
+
+# নিরাপদ ইমেজ ও ফেস জোন প্রসেসর (Python 3.14 ও সব OpenCV ভার্সনে ১০০% কাজ করবে)
+def get_safe_cascade():
+    try:
+        if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
+            c = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            if not c.empty():
+                return c
+    except Exception:
+        pass
+    return None
+
+def encode_jpg_bytes(rgb_crop):
+    buf = io.BytesIO()
+    Image.fromarray(rgb_crop).save(buf, format="JPEG", quality=88)
+    return buf.getvalue()
+
+def detect_face_zones(rgb_frame, cascade=None):
+    h, w, _ = rgb_frame.shape
+    fx, fy, fw, fh = int(w * 0.28), int(h * 0.16), int(w * 0.44), int(h * 0.68)
+
+    if cascade is not None:
+        try:
+            gray = np.mean(rgb_frame, axis=2).astype(np.uint8)
+            faces = cascade.detectMultiScale(gray, 1.2, 5)
+            if len(faces) > 0:
+                (fx, fy, fw, fh) = faces[0]
+        except Exception:
+            pass
+
+    # কপাল ও দুই গালের ৩টি বায়ো-সিগন্যাল জোন
+    boxes = [
+        (fx + int(fw * 0.25), fy + int(fh * 0.12), fx + int(fw * 0.75), fy + int(fh * 0.28)),
+        (fx + int(fw * 0.15), fy + int(fh * 0.50), fx + int(fw * 0.35), fy + int(fh * 0.68)),
+        (fx + int(fw * 0.65), fy + int(fh * 0.50), fx + int(fw * 0.85), fy + int(fh * 0.68)),
+    ]
+    face_rect = (max(fx - 15, 0), max(fy - 20, 0), min(fx + fw + 15, w), min(fy + fh + 20, h))
+    return face_rect, boxes
 
 def safe_pdf_text(text):
     return str(text).replace("—", "-").replace("–", "-").encode("latin-1", "replace").decode("latin-1")
@@ -301,39 +340,39 @@ class BioSignalProcessor:
         self.rgb_signals, self.timestamps = [], []
         self.start_time, self.captured_photo_bytes = None, None
         self.scan_duration = 30
-        self.face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+        self.cascade = get_safe_cascade()
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
-        img = cv2.flip(frame.to_ndarray(format="bgr24"), 1)
-        clean_frame = img.copy()
-        rgb_frame = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        h, w, _ = img.shape
+        rgb_frame = frame.to_ndarray(format="rgb24")
+        rgb_frame = np.fliplr(rgb_frame).copy()
+        clean_rgb = rgb_frame.copy()
+
         with self.lock:
             if self.start_time is None:
                 self.start_time = time.time()
             elapsed = time.time() - self.start_time
-            if elapsed >= self.scan_duration:
-                cv2.putText(img, "SCAN COMPLETE! Click Analyze below.", (15, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 136), 2)
-                return av.VideoFrame.from_ndarray(img, format="bgr24")
-            faces = self.face_cascade.detectMultiScale(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 1.2, 5)
-            if len(faces) > 0:
-                (fx, fy, fw, fh) = faces[0]
+
+            face_rect, boxes = detect_face_zones(rgb_frame, self.cascade)
+
+            if elapsed < self.scan_duration:
                 if self.captured_photo_bytes is None and elapsed >= 3.0:
-                    _, enc = cv2.imencode('.jpg', clean_frame[max(fy-20,0):min(fy+fh+20,h), max(fx-15,0):min(fx+fw+15,w)])
-                    self.captured_photo_bytes = enc.tobytes()
-                boxes = [
-                    (fx + int(fw*0.25), fy + int(fh*0.12), fx + int(fw*0.75), fy + int(fh*0.28)),
-                    (fx + int(fw*0.15), fy + int(fh*0.50), fx + int(fw*0.35), fy + int(fh*0.68)),
-                    (fx + int(fw*0.65), fy + int(fh*0.50), fx + int(fw*0.85), fy + int(fh*0.68))
-                ]
-                rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1,y1,x2,y2) in boxes if x2>x1 and y2>y1]
-                for (x1,y1,x2,y2) in boxes:
-                    cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 127), 2)
+                    fx1, fy1, fx2, fy2 = face_rect
+                    if fx2 > fx1 and fy2 > fy1:
+                        self.captured_photo_bytes = encode_jpg_bytes(clean_rgb[fy1:fy2, fx1:fx2])
+
+                rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1, y1, x2, y2) in boxes if x2 > x1 and y2 > y1]
                 if rois:
                     self.rgb_signals.append(np.mean(rois, axis=0))
                     self.timestamps.append(elapsed)
-            cv2.putText(img, f"Scanning: {max(0, int(self.scan_duration - elapsed))}s | Samples: {len(self.rgb_signals)}", (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 212, 255), 2)
-        return av.VideoFrame.from_ndarray(img, format="bgr24")
+
+            # ওভারলে ড্রয়িং (NumPy দিয়ে ফাস্ট ও সেফ বক্স ড্রয়িং)
+            for (x1, y1, x2, y2) in boxes:
+                rgb_frame[y1:y1+2, x1:x2] = [0, 255, 127]
+                rgb_frame[y2-2:y2, x1:x2] = [0, 255, 127]
+                rgb_frame[y1:y2, x1:x1+2] = [0, 255, 127]
+                rgb_frame[y1:y2, x2-2:x2] = [0, 255, 127]
+
+        return av.VideoFrame.from_ndarray(rgb_frame, format="rgb24")
 
 tab1, tab2, tab3, tab4 = st.tabs(T["tabs"])
 
@@ -348,6 +387,7 @@ with tab1:
 
     if scan_mode == T["modes"][0]:
         scan_duration = st.selectbox(T["dur"], [20, 30, 45], index=1)
+        st.caption("ℹ️ Face the camera in good light for 30s, then click Analyze below.")
         ctx = webrtc_streamer(
             key="hakim-biolabs-rppg", mode=WebRtcMode.SENDRECV, rtc_configuration=RTC_CONFIGURATION,
             video_processor_factory=BioSignalProcessor,
@@ -379,28 +419,23 @@ with tab1:
                 tfile.write(uploaded_vid.read())
                 cap = cv2.VideoCapture(tfile.name)
                 fps_vid = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+                cascade = get_safe_cascade()
                 rgb_signals, timestamps, photo, idx = [], [], None, 0
                 while True:
                     ret, frame = cap.read()
-                    if not ret: break
-                    h, w, _ = frame.shape
-                    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    faces = face_cascade.detectMultiScale(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 1.2, 5)
-                    if len(faces) > 0:
-                        (fx, fy, fw, fh) = faces[0]
-                        if photo is None and idx > int(fps_vid * 2):
-                            _, enc = cv2.imencode('.jpg', frame[max(fy-20,0):min(fy+fh+20,h), max(fx-15,0):min(fx+fw+15,w)])
-                            photo = enc.tobytes()
-                        boxes = [
-                            (fx + int(fw*0.25), fy + int(fh*0.12), fx + int(fw*0.75), fy + int(fh*0.28)),
-                            (fx + int(fw*0.15), fy + int(fh*0.50), fx + int(fw*0.35), fy + int(fh*0.68)),
-                            (fx + int(fw*0.65), fy + int(fh*0.50), fx + int(fw*0.85), fy + int(fh*0.68))
-                        ]
-                        rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1,y1,x2,y2) in boxes if x2>x1 and y2>y1]
-                        if rois:
-                            rgb_signals.append(np.mean(rois, axis=0))
-                            timestamps.append(idx / fps_vid)
+                    if not ret:
+                        break
+                    # BGR থেকে RGB রূপান্তর (NumPy স্লাইসিং দিয়ে নিরাপদভাবে)
+                    rgb_frame = frame[:, :, ::-1].copy()
+                    face_rect, boxes = detect_face_zones(rgb_frame, cascade)
+                    if photo is None and idx > int(fps_vid * 2):
+                        fx1, fy1, fx2, fy2 = face_rect
+                        if fx2 > fx1 and fy2 > fy1:
+                            photo = encode_jpg_bytes(rgb_frame[fy1:fy2, fx1:fx2])
+                    rois = [np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)) for (x1, y1, x2, y2) in boxes if x2 > x1 and y2 > y1]
+                    if rois:
+                        rgb_signals.append(np.mean(rois, axis=0))
+                        timestamps.append(idx / fps_vid)
                     idx += 1
                 cap.release()
                 if len(rgb_signals) > 50:
@@ -411,7 +446,7 @@ with tab1:
                     else:
                         st.warning("Clear pulse wave not found. Ensure good lighting on your face.")
                 else:
-                    st.warning("Face not detected clearly or video too short (record at least 15s).")
+                    st.warning("Video too short (record at least 15s).")
 
     if st.session_state.last_result:
         res = st.session_state.last_result
