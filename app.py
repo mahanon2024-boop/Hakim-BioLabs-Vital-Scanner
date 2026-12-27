@@ -2,9 +2,6 @@ import streamlit as st
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
 import av
 import cv2
-import mediapipe as mp
-from mediapipe.tasks import python as mp_python
-from mediapipe.tasks.python import vision
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks
 from fpdf import FPDF
@@ -40,7 +37,6 @@ st.markdown("<p class='dev-badge'>⚡ Engineered & Developed by Azizul Hakim</p>
 
 MODEL_PATH = "face_landmarker.task"
 
-# WebRTC STUN সার্ভার (মোবাইল ও পিসি ব্রাউজার থেকে কানেক্ট হওয়ার জন্য)
 RTC_CONFIGURATION = RTCConfiguration(
     {"iceServers": [{"urls": ["stun:google.com"]}]}
 )
@@ -293,7 +289,7 @@ def get_roi_rgb(rgb_frame, landmarks, indices, w, h, pad=10):
         return np.mean(roi, axis=(0, 1)), (x1, y1, x2, y2)
     return None, None
 
-# --- WebRTC ভিডিও প্রসেসর ক্লাস (অনলাইন ও লোকাল উভয় ব্রাউজারে চলবে) ---
+# --- হাইব্রিড ভিডিও প্রসেসর (MediaPipe + OpenCV অটো ফলব্যাক) ---
 class BioSignalProcessor:
     def __init__(self):
         self.lock = threading.Lock()
@@ -302,15 +298,28 @@ class BioSignalProcessor:
         self.start_time = None
         self.captured_photo_bytes = None
         self.scan_duration = 30
-        self.completed = False
+        self.use_mediapipe = False
+        self.detector = None
 
-        base_options = mp_python.BaseOptions(model_asset_path=MODEL_PATH)
-        options = vision.FaceLandmarkerOptions(
-            base_options=base_options,
-            running_mode=vision.RunningMode.IMAGE,
-            num_faces=1
-        )
-        self.detector = vision.FaceLandmarker.create_from_options(options)
+        # প্রথমে MediaPipe লোড করার চেষ্টা করবে, সার্ভারে না চললে OpenCV ব্যবহার করবে
+        try:
+            import mediapipe as mp
+            from mediapipe.tasks import python as mp_python
+            from mediapipe.tasks.python import vision
+            if os.path.exists(MODEL_PATH):
+                base_options = mp_python.BaseOptions(model_asset_path=MODEL_PATH)
+                options = vision.FaceLandmarkerOptions(
+                    base_options=base_options,
+                    running_mode=vision.RunningMode.IMAGE,
+                    num_faces=1
+                )
+                self.detector = vision.FaceLandmarker.create_from_options(options)
+                self.mp = mp
+                self.use_mediapipe = True
+        except Exception:
+            self.use_mediapipe = False
+
+        self.face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         img = frame.to_ndarray(format="bgr24")
@@ -325,40 +334,67 @@ class BioSignalProcessor:
             elapsed = time.time() - self.start_time
 
             if elapsed >= self.scan_duration:
-                self.completed = True
                 cv2.putText(img, "SCAN COMPLETE! Click 'Generate Report' below.", (20, 40),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 136), 2)
                 return av.VideoFrame.from_ndarray(img, format="bgr24")
 
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-            detection_result = self.detector.detect(mp_image)
+            face_detected = False
 
-            if detection_result.face_landmarks:
-                landmarks = detection_result.face_landmarks[0]
+            if self.use_mediapipe and self.detector is not None:
+                mp_image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb_frame)
+                detection_result = self.detector.detect(mp_image)
 
-                if self.captured_photo_bytes is None and elapsed >= 3.5:
-                    all_x = [int(lm.x * w) for lm in landmarks]
-                    all_y = [int(lm.y * h) for lm in landmarks]
-                    fx1, fx2 = max(min(all_x) - 35, 0), min(max(all_x) + 35, w)
-                    fy1, fy2 = max(min(all_y) - 45, 0), min(max(all_y) + 35, h)
-                    if fx2 > fx1 and fy2 > fy1:
-                        face_crop = clean_frame[fy1:fy2, fx1:fx2]
+                if detection_result.face_landmarks:
+                    face_detected = True
+                    landmarks = detection_result.face_landmarks[0]
+
+                    if self.captured_photo_bytes is None and elapsed >= 3.5:
+                        all_x = [int(lm.x * w) for lm in landmarks]
+                        all_y = [int(lm.y * h) for lm in landmarks]
+                        fx1, fx2 = max(min(all_x) - 35, 0), min(max(all_x) + 35, w)
+                        fy1, fy2 = max(min(all_y) - 45, 0), min(max(all_y) + 35, h)
+                        if fx2 > fx1 and fy2 > fy1:
+                            face_crop = clean_frame[fy1:fy2, fx1:fx2]
+                            _, img_encoded = cv2.imencode('.jpg', face_crop)
+                            self.captured_photo_bytes = img_encoded.tobytes()
+
+                    fh_rgb, fh_box = get_roi_rgb(rgb_frame, landmarks, [109, 338, 297, 67], w, h, pad=8)
+                    lc_rgb, lc_box = get_roi_rgb(rgb_frame, landmarks, [118, 119, 100, 126], w, h, pad=6)
+                    rc_rgb, rc_box = get_roi_rgb(rgb_frame, landmarks, [347, 348, 329, 355], w, h, pad=6)
+
+                    valid_rgbs = [r for r in [fh_rgb, lc_rgb, rc_rgb] if r is not None]
+                    if len(valid_rgbs) > 0:
+                        self.rgb_signals.append(np.mean(valid_rgbs, axis=0))
+                        self.timestamps.append(elapsed)
+                        for box in [fh_box, lc_box, rc_box]:
+                            if box:
+                                cv2.rectangle(img, (box[0], box[1]), (box[2], box[3]), (0, 255, 127), 2)
+
+            # OpenCV ফলব্যাক মোড (যদি সার্ভারে MediaPipe C++ লাইব্রেরি ব্লক থাকে)
+            if not face_detected and not self.use_mediapipe:
+                gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                faces = self.face_cascade.detectMultiScale(gray, 1.2, 5)
+                if len(faces) > 0:
+                    (fx, fy, fw, fh) = faces[0]
+                    if self.captured_photo_bytes is None and elapsed >= 3.5:
+                        face_crop = clean_frame[max(fy-20, 0):min(fy+fh+20, h), max(fx-15, 0):min(fx+fw+15, w)]
                         _, img_encoded = cv2.imencode('.jpg', face_crop)
                         self.captured_photo_bytes = img_encoded.tobytes()
 
-                fh_rgb, fh_box = get_roi_rgb(rgb_frame, landmarks, [109, 338, 297, 67], w, h, pad=8)
-                lc_rgb, lc_box = get_roi_rgb(rgb_frame, landmarks, [118, 119, 100, 126], w, h, pad=6)
-                rc_rgb, rc_box = get_roi_rgb(rgb_frame, landmarks, [347, 348, 329, 355], w, h, pad=6)
+                    # কপাল ও গালের জোন বের করা
+                    fh_box = (fx + int(fw * 0.25), fy + int(fh * 0.12), fx + int(fw * 0.75), fy + int(fh * 0.28))
+                    lc_box = (fx + int(fw * 0.15), fy + int(fh * 0.50), fx + int(fw * 0.35), fy + int(fh * 0.68))
+                    rc_box = (fx + int(fw * 0.65), fy + int(fh * 0.50), fx + int(fw * 0.85), fy + int(fh * 0.68))
 
-                valid_rgbs = [r for r in [fh_rgb, lc_rgb, rc_rgb] if r is not None]
-                if len(valid_rgbs) > 0:
-                    combined_rgb = np.mean(valid_rgbs, axis=0)
-                    self.rgb_signals.append(combined_rgb)
-                    self.timestamps.append(elapsed)
+                    rois = []
+                    for (x1, y1, x2, y2) in [fh_box, lc_box, rc_box]:
+                        if x2 > x1 and y2 > y1:
+                            rois.append(np.mean(rgb_frame[y1:y2, x1:x2], axis=(0, 1)))
+                            cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 127), 2)
 
-                    for box in [fh_box, lc_box, rc_box]:
-                        if box:
-                            cv2.rectangle(img, (box[0], box[1]), (box[2], box[3]), (0, 255, 127), 2)
+                    if len(rois) > 0:
+                        self.rgb_signals.append(np.mean(rois, axis=0))
+                        self.timestamps.append(elapsed)
 
             rem = max(0, int(self.scan_duration - elapsed))
             cv2.putText(img, f"Scanning... {rem}s left | Samples: {len(self.rgb_signals)}", (20, 35),
@@ -377,93 +413,90 @@ with tab1:
         user_age = u_col2.number_input("বয়স:", min_value=10, max_value=100, value=22)
         user_gender = u_col3.selectbox("লিঙ্গ:", ["Male", "Female", "Other"])
 
-    if not os.path.exists(MODEL_PATH):
-        st.error("⚠️ `face_landmarker.task` ফাইলটি পাওয়া যাচ্ছে না!")
-    else:
-        scan_duration = st.selectbox("স্ক্যান সময় (সেকেন্ড):", [20, 30, 45], index=1)
-        st.info("👇 নিচের **START** বাটনে ক্লিক করে ক্যামেরা পারমিশন দিন এবং ৩০ সেকেন্ড স্থির হয়ে তাকান। স্ক্যান শেষ হলে **'📊 রেজাল্ট ও PDF রিপোর্ট তৈরি করুন'** বাটনে ক্লিক করুন।")
+    scan_duration = st.selectbox("স্ক্যান সময় (সেকেন্ড):", [20, 30, 45], index=1)
+    st.info("👇 নিচের **START** বাটনে ক্লিক করে ক্যামেরা পারমিশন দিন এবং ৩০ সেকেন্ড স্থির হয়ে তাকান। স্ক্যান শেষ হলে **'📊 রেজাল্ট ও PDF রিপোর্ট তৈরি করুন'** বাটনে ক্লিক করুন।")
 
-        ctx = webrtc_streamer(
-            key="hakim-biolabs-rppg",
-            mode=WebRtcMode.SENDRECV,
-            rtc_configuration=RTC_CONFIGURATION,
-            video_processor_factory=BioSignalProcessor,
-            media_stream_constraints={"video": True, "audio": False},
-            async_processing=True,
-        )
+    ctx = webrtc_streamer(
+        key="hakim-biolabs-rppg",
+        mode=WebRtcMode.SENDRECV,
+        rtc_configuration=RTC_CONFIGURATION,
+        video_processor_factory=BioSignalProcessor,
+        media_stream_constraints={"video": True, "audio": False},
+        async_processing=True,
+    )
 
+    if ctx.video_processor:
+        ctx.video_processor.scan_duration = scan_duration
+
+    if st.button("📊 রেজাল্ট বিশ্লেষণ ও PDF রিপোর্ট তৈরি করুন", use_container_width=True):
         if ctx.video_processor:
-            ctx.video_processor.scan_duration = scan_duration
+            with ctx.video_processor.lock:
+                rgb_signals = list(ctx.video_processor.rgb_signals)
+                timestamps = list(ctx.video_processor.timestamps)
+                captured_photo_bytes = ctx.video_processor.captured_photo_bytes
 
-        if st.button("📊 রেজাল্ট বিশ্লেষণ ও PDF রিপোর্ট তৈরি করুন", use_container_width=True):
-            if ctx.video_processor:
-                with ctx.video_processor.lock:
-                    rgb_signals = list(ctx.video_processor.rgb_signals)
-                    timestamps = list(ctx.video_processor.timestamps)
-                    captured_photo_bytes = ctx.video_processor.captured_photo_bytes
+            if len(rgb_signals) > 60:
+                duration = timestamps[-1] - timestamps[0]
+                fs = len(rgb_signals) / duration
+                rgb_array = np.array(rgb_signals)
 
-                if len(rgb_signals) > 60:
-                    duration = timestamps[-1] - timestamps[0]
-                    fs = len(rgb_signals) / duration
-                    rgb_array = np.array(rgb_signals)
+                uniform_times = np.linspace(timestamps[0], timestamps[-1], len(rgb_signals))
+                r_interp = np.interp(uniform_times, timestamps, rgb_array[:, 0])
+                g_interp = np.interp(uniform_times, timestamps, rgb_array[:, 1])
+                b_interp = np.interp(uniform_times, timestamps, rgb_array[:, 2])
+                uniform_rgb = np.column_stack((r_interp, g_interp, b_interp))
 
-                    uniform_times = np.linspace(timestamps[0], timestamps[-1], len(rgb_signals))
-                    r_interp = np.interp(uniform_times, timestamps, rgb_array[:, 0])
-                    g_interp = np.interp(uniform_times, timestamps, rgb_array[:, 1])
-                    b_interp = np.interp(uniform_times, timestamps, rgb_array[:, 2])
-                    uniform_rgb = np.column_stack((r_interp, g_interp, b_interp))
+                pos_raw = extract_pos_signal(uniform_rgb)
+                hr_signal = bandpass_filter(pos_raw, fs, lowcut=0.75, highcut=3.0)
+                peaks, _ = find_peaks(hr_signal, distance=int(fs * 0.45))
 
-                    pos_raw = extract_pos_signal(uniform_rgb)
-                    hr_signal = bandpass_filter(pos_raw, fs, lowcut=0.75, highcut=3.0)
-                    peaks, _ = find_peaks(hr_signal, distance=int(fs * 0.45))
+                resp_signal = bandpass_filter(g_interp, fs, lowcut=0.15, highcut=0.5)
+                resp_peaks, _ = find_peaks(resp_signal, distance=int(fs * 2.0))
+                resp_rate = max(int((len(resp_peaks) / duration) * 60), 8)
 
-                    resp_signal = bandpass_filter(g_interp, fs, lowcut=0.15, highcut=0.5)
-                    resp_peaks, _ = find_peaks(resp_signal, distance=int(fs * 2.0))
-                    resp_rate = max(int((len(resp_peaks) / duration) * 60), 8)
-
-                    if len(peaks) > 3:
-                        peak_times = uniform_times[peaks]
-                        rr_intervals = np.diff(peak_times) * 1000
-                        valid_rr = rr_intervals[(rr_intervals > 350) & (rr_intervals < 1500)]
-                        
-                        if len(valid_rr) > 2:
-                            bpm = int(60000 / np.mean(valid_rr))
-                            rmssd = np.sqrt(np.mean(np.diff(valid_rr) ** 2))
-                        else:
-                            bpm = int(60000 / np.mean(rr_intervals))
-                            rmssd = 35.0
-
-                        stress_en, stress_bn, energy_score, max_hr, advice = analyze_wellness(bpm, rmssd, resp_rate, user_age)
-                        signal_quality = min(int((len(peaks) / (duration * (bpm / 60))) * 100), 99)
-
-                        result_obj = {
-                            "report_id": f"HB-{datetime.now().strftime('%Y%m%d')}-{random.randint(1000, 9999)}",
-                            "name": user_name if user_name else "Guest User",
-                            "age": user_age,
-                            "gender": user_gender,
-                            "date": datetime.now().strftime("%d %b %Y, %I:%M %p"),
-                            "time_short": datetime.now().strftime("%I:%M:%S %p"),
-                            "bpm": bpm,
-                            "resp": resp_rate,
-                            "rmssd": rmssd,
-                            "stress_en": stress_en,
-                            "stress_bn": stress_bn,
-                            "energy": energy_score,
-                            "max_hr": max_hr,
-                            "quality": signal_quality,
-                            "advice": advice,
-                            "hr_signal": hr_signal,
-                            "fs": fs,
-                            "photo_bytes": captured_photo_bytes
-                        }
-                        st.session_state.last_result = result_obj
-                        st.session_state.scan_history.append(result_obj)
+                if len(peaks) > 3:
+                    peak_times = uniform_times[peaks]
+                    rr_intervals = np.diff(peak_times) * 1000
+                    valid_rr = rr_intervals[(rr_intervals > 350) & (rr_intervals < 1500)]
+                    
+                    if len(valid_rr) > 2:
+                        bpm = int(60000 / np.mean(valid_rr))
+                        rmssd = np.sqrt(np.mean(np.diff(valid_rr) ** 2))
                     else:
-                        st.warning("সঠিক পালস ওয়েভ শনাক্ত করা যায়নি। মুখের ওপর পর্যাপ্ত আলো রেখে আরও ১০ সেকেন্ড স্ক্যান করুন।")
+                        bpm = int(60000 / np.mean(rr_intervals))
+                        rmssd = 35.0
+
+                    stress_en, stress_bn, energy_score, max_hr, advice = analyze_wellness(bpm, rmssd, resp_rate, user_age)
+                    signal_quality = min(int((len(peaks) / (duration * (bpm / 60))) * 100), 99)
+
+                    result_obj = {
+                        "report_id": f"HB-{datetime.now().strftime('%Y%m%d')}-{random.randint(1000, 9999)}",
+                        "name": user_name if user_name else "Guest User",
+                        "age": user_age,
+                        "gender": user_gender,
+                        "date": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+                        "time_short": datetime.now().strftime("%I:%M:%S %p"),
+                        "bpm": bpm,
+                        "resp": resp_rate,
+                        "rmssd": rmssd,
+                        "stress_en": stress_en,
+                        "stress_bn": stress_bn,
+                        "energy": energy_score,
+                        "max_hr": max_hr,
+                        "quality": signal_quality,
+                        "advice": advice,
+                        "hr_signal": hr_signal,
+                        "fs": fs,
+                        "photo_bytes": captured_photo_bytes
+                    }
+                    st.session_state.last_result = result_obj
+                    st.session_state.scan_history.append(result_obj)
                 else:
-                    st.warning(f"পর্যাপ্ত ডেটা সংগ্রহ হয়নি ({len(rgb_signals)} samples)। অনুগ্রহ করে অন্তত ২০ সেকেন্ড ক্যামেরার সামনে স্থির থাকুন।")
+                    st.warning("সঠিক পালস ওয়েভ শনাক্ত করা যায়নি। মুখের ওপর পর্যাপ্ত আলো রেখে আরও ১০ সেকেন্ড স্ক্যান করুন।")
             else:
-                st.warning("প্রথমে ক্যামেরার **START** বাটনে ক্লিক করে স্ক্যান শুরু করুন!")
+                st.warning(f"পর্যাপ্ত ডেটা সংগ্রহ হয়নি ({len(rgb_signals)} samples)। অনুগ্রহ করে অন্তত ২০ সেকেন্ড ক্যামেরার সামনে স্থির থাকুন।")
+        else:
+            st.warning("প্রথমে ক্যামেরার **START** বাটনে ক্লিক করে স্ক্যান শুরু করুন!")
 
     if st.session_state.last_result:
         res = st.session_state.last_result
